@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -51,8 +53,10 @@ public final class TranslationForegroundService extends Service {
             manager.createNotificationChannel(new NotificationChannel(
                     CHANNEL, "Çeviri İlerlemesi", NotificationManager.IMPORTANCE_LOW));
             Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            Bitmap largeIcon = BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_launcher_round);
             Notification.Builder builder = new Notification.Builder(context, CHANNEL)
                     .setSmallIcon(R.drawable.ic_stat_emt)
+                    .setLargeIcon(largeIcon)
                     .setContentTitle(title != null && !title.isEmpty() ? title : "EMT Translator")
                     .setContentText(detail != null ? detail : "")
                     .setProgress(100, Math.max(0, Math.min(100, percent)), percent <= 0)
@@ -74,8 +78,10 @@ public final class TranslationForegroundService extends Service {
             manager.createNotificationChannel(new NotificationChannel(
                     DONE_CHANNEL, "Çeviri Sonucu", NotificationManager.IMPORTANCE_DEFAULT));
             Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            Bitmap largeIcon = BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_launcher_round);
             Notification.Builder builder = new Notification.Builder(context, DONE_CHANNEL)
                     .setSmallIcon(R.drawable.ic_stat_emt)
+                    .setLargeIcon(largeIcon)
                     .setContentTitle(title != null && !title.isEmpty() ? title : "EMT Translator")
                     .setContentText(body != null ? body : "")
                     .setAutoCancel(true);
@@ -146,8 +152,10 @@ public final class TranslationForegroundService extends Service {
                     CHANNEL, "Çeviri İlerlemesi", NotificationManager.IMPORTANCE_LOW));
         }
         Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        Bitmap largeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher_round);
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_emt)
+                .setLargeIcon(largeIcon)
                 .setContentTitle("EMT Translator")
                 .setContentText("Çeviri sürüyor…")
                 .setOnlyAlertOnce(true)

@@ -11,6 +11,8 @@ import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.util.Log;
 
 import com.chaquo.python.PyObject;
@@ -66,8 +68,10 @@ public final class UpdateCheckJobService extends JobService {
             manager.createNotificationChannel(new NotificationChannel(
                     CHANNEL_ID, "Yeni Bölüm Bildirimleri", NotificationManager.IMPORTANCE_DEFAULT));
             Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+            Bitmap largeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher_round);
             Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_emt)
+                    .setLargeIcon(largeIcon)
                     .setContentTitle(title != null && !title.isEmpty() ? title : "Yeni Re:Zero Bölümü!")
                     .setContentText(body != null ? body : "Yeni bölüm yayınlandı.")
                     .setAutoCancel(true);

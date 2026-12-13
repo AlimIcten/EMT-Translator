@@ -172,6 +172,12 @@ class EMTViewModel(
         private set
     var pendingAppUpdate by mutableStateOf<AppUpdateInfo?>(null)
         private set
+    var updateDownloading by mutableStateOf(false)
+        private set
+    var updateDownloadPercent by mutableIntStateOf(0)
+        private set
+    var updateDownloadDetail by mutableStateOf("")
+        private set
 
     // Coroutine jobs & foreground service token
     private var tocSearchJob: Job? = null
@@ -1272,12 +1278,52 @@ class EMTViewModel(
     }
 
     fun dismissPendingAppUpdate(skipVersion: Boolean = false) {
+        if (updateDownloading) return
         val upd = pendingAppUpdate
         pendingAppUpdate = null
         if (skipVersion && upd != null && upd.latestVersion.isNotBlank()) {
             viewModelScope.launch {
                 bridge.dismissAppUpdate(upd.latestVersion)
                 emitToast("v${upd.latestVersion} sürümü atlandı")
+            }
+        }
+    }
+
+    fun downloadAndInstallAppUpdate(onApkReady: (String, Boolean) -> Unit) {
+        if (updateDownloading) return
+        updateDownloading = true
+        updateDownloadPercent = 0
+        updateDownloadDetail = "APK indiriliyor…"
+        viewModelScope.launch {
+            val res = bridge.downloadAppUpdate { ev ->
+                viewModelScope.launch(Dispatchers.Main) {
+                    val pct = ev.optInt("percent", updateDownloadPercent)
+                    val dl = ev.optDouble("downloaded_mb", 0.0)
+                    val tot = ev.optDouble("total_mb", 0.0)
+                    updateDownloadPercent = pct
+                    updateDownloadDetail = if (tot > 0.0) {
+                        "$dl / $tot MB (%$pct)"
+                    } else {
+                        "$dl MB indirildi"
+                    }
+                }
+            }
+            updateDownloading = false
+            if (res.optBoolean("ok", false)) {
+                val apkPath = res.optString("apk_path", "")
+                val verified = res.optBoolean("sha256_verified", false)
+                if (apkPath.isNotBlank()) {
+                    pendingAppUpdate = null
+                    emitToast(
+                        if (verified) "APK doğrulandı (SHA-256) — kurulum başlatılıyor…"
+                        else "APK indirildi — kurulum başlatılıyor…",
+                    )
+                    onApkReady(apkPath, verified)
+                } else {
+                    emitToast("İndirilen APK yolu bulunamadı.")
+                }
+            } else {
+                emitToast(res.optString("error", "APK indirilemedi"))
             }
         }
     }

@@ -149,6 +149,7 @@ class EMTBridge:
             "active_range": "",
         }
         self._event_cb: Optional[Callable[[str], None]] = None
+        self._last_release_info: Any = None
         self.session.register_ui_callback(self._append_log)
 
     def _seed_bundled_assets(self, assets_dir: Path):
@@ -1404,6 +1405,8 @@ class EMTBridge:
             if err and not has_upd:
                 return _json_err(err)
             rel = getattr(res, "release", None)
+            if rel is not None:
+                self._last_release_info = rel
             return _json_ok(
                 has_update=has_upd,
                 current_version=__version__,
@@ -1412,6 +1415,47 @@ class EMTBridge:
                 apk_url=str(getattr(rel, "apk_url", "") or ""),
                 notes=str(getattr(rel, "body", "") or ""),
             )
+        except Exception as exc:
+            return _json_err(str(exc))
+
+    def download_app_update(self, progress_cb=None) -> str:
+        try:
+            mgr = self.session.get_app_update_manager()
+            rel = self._last_release_info
+            if rel is None:
+                cached = mgr.get_cached_result(__version__)
+                rel = getattr(cached, "release", None)
+            if rel is None or not getattr(rel, "apk_url", ""):
+                return _json_err("İndirilebilir APK bağlantısı bulunamadı.", code="no_apk")
+
+            last_pct = {"val": -1}
+
+            def _on_prog(downloaded: int, total: int):
+                pct = int(round((downloaded / total) * 100)) if total > 0 else 0
+                pct = max(0, min(100, pct))
+                if pct == last_pct["val"] and pct < 100:
+                    return
+                last_pct["val"] = pct
+                payload = json.dumps({
+                    "percent": pct,
+                    "downloaded_mb": round(downloaded / (1024 * 1024), 1),
+                    "total_mb": round(total / (1024 * 1024), 1) if total > 0 else 0.0,
+                })
+                if progress_cb is not None:
+                    try:
+                        if hasattr(progress_cb, "onEvent"):
+                            progress_cb.onEvent(payload)
+                        elif callable(progress_cb):
+                            progress_cb(payload)
+                    except Exception:
+                        pass
+
+            apk_path, sha_verified = mgr.download_apk(
+                rel,
+                self._root / "updates",
+                progress_callback=_on_prog,
+            )
+            return _json_ok(apk_path=str(Path(apk_path).resolve()), sha256_verified=bool(sha_verified))
         except Exception as exc:
             return _json_err(str(exc))
 

@@ -182,6 +182,20 @@ class PythonBridge(
     suspend fun checkAppUpdateNow(force: Boolean = true): JSONObject =
         callJson("check_app_update_now", force)
 
+    suspend fun downloadAppUpdate(onProgress: (JSONObject) -> Unit): JSONObject =
+        withContext(Dispatchers.IO) {
+            try {
+                val cb = EventCallbackAdapter(onProgress)
+                val raw = ensureBridge().callAttr("download_app_update", cb).toString()
+                JSONObject(raw)
+            } catch (e: Exception) {
+                JSONObject().apply {
+                    put("ok", false)
+                    put("error", e.message ?: "APK indirilemedi")
+                }
+            }
+        }
+
     suspend fun dismissAppUpdate(version: String): JSONObject =
         callJson("dismiss_app_update", version)
 }

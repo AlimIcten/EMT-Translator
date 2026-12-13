@@ -220,7 +220,7 @@ fun GalleryScreen(
                         SubcomposeAsyncImage(
                             model = model,
                             contentDescription = item.caption,
-                            contentScale = ContentScale.Crop,
+                            contentScale = ContentScale.Fit,
                             loading = {
                                 Box(
                                     modifier = Modifier.fillMaxSize().background(c.surface),
@@ -248,9 +248,10 @@ fun GalleryScreen(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(0.72f)
+                                .aspectRatio(0.76f)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(c.surface),
+                                .background(c.surface)
+                                .border(1.dp, c.divider, RoundedCornerShape(12.dp)),
                         )
                         val label = buildString {
                             if (item.volume.isNotBlank()) append(item.volume)

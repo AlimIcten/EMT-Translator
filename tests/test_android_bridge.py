@@ -300,6 +300,10 @@ class AndroidBridgeTests(unittest.TestCase):
                 omni = json.loads(bridge.build_omnibus("syosetu", 10))
                 self.assertFalse(omni["ok"])
                 self.assertEqual(omni["code"], "empty")
+
+                no_apk = json.loads(bridge.download_app_update())
+                self.assertFalse(no_apk["ok"])
+                self.assertEqual(no_apk["code"], "no_apk")
             finally:
                 bridge.close()
 

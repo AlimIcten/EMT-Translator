@@ -183,6 +183,7 @@ class MainActivity : ComponentActivity() {
                     onScheduleUpdateCheck = { hours -> scheduleUpdateCheckJob(hours) },
                     onRequestBatteryOptimization = { requestIgnoreBatteryOptimization() },
                     onIsBatteryOptimizationExempt = { isBatteryOptimizationExempt() },
+                    onInstallApk = { apkPath -> installApkFile(apkPath) },
                     onOpenUrl = { url -> openExternalUrl(url) },
                 )
             }
@@ -358,6 +359,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun installApkFile(apkPath: String) {
+        try {
+            val f = File(apkPath)
+            if (!f.isFile) {
+                viewModel.showMessage("APK dosyası bulunamadı.")
+                return
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                viewModel.showMessage("Bilinmeyen uygulama kurulum iznini açıp tekrar 'İndir ve Kur' deyin.")
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName"),
+                )
+                startActivity(permIntent)
+                return
+            }
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", f)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            viewModel.showMessage("APK yükleyici açılamadı.")
+        }
+    }
+
     private fun openExternalUrl(url: String) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -382,6 +411,7 @@ private fun EMTAppShell(
     onScheduleUpdateCheck: (Int) -> Unit,
     onRequestBatteryOptimization: () -> Unit,
     onIsBatteryOptimizationExempt: () -> Boolean,
+    onInstallApk: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     val c = LocalEMTColors.current
@@ -577,11 +607,19 @@ private fun EMTAppShell(
             )
         }
 
-        // App Update confirmation modal (shows release notes before opening browser)
+        // App Update confirmation modal (in-app SHA-256 download & install + browser fallback)
         vm.pendingAppUpdate?.let { upd ->
             AppUpdateDialog(
                 info = upd,
                 currentVersion = vm.version,
+                isDownloading = vm.updateDownloading,
+                downloadPercent = vm.updateDownloadPercent,
+                downloadDetail = vm.updateDownloadDetail,
+                onDownloadAndInstall = {
+                    vm.downloadAndInstallAppUpdate { apkPath, _ ->
+                        onInstallApk(apkPath)
+                    }
+                },
                 onOpenRelease = {
                     vm.dismissPendingAppUpdate(skipVersion = false)
                     onOpenUrl(upd.releaseUrl)
@@ -621,13 +659,17 @@ private fun EMTAppShell(
 private fun AppUpdateDialog(
     info: AppUpdateInfo,
     currentVersion: String,
+    isDownloading: Boolean,
+    downloadPercent: Int,
+    downloadDetail: String,
+    onDownloadAndInstall: () -> Unit,
     onOpenRelease: () -> Unit,
     onSkipVersion: () -> Unit,
     onLater: () -> Unit,
 ) {
     val c = LocalEMTColors.current
     AlertDialog(
-        onDismissRequest = onLater,
+        onDismissRequest = { if (!isDownloading) onLater() },
         containerColor = c.surface,
         titleContentColor = c.text,
         textContentColor = c.textSub,
@@ -660,19 +702,55 @@ private fun AppUpdateDialog(
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                 )
+                if (isDownloading) {
+                    Spacer(Modifier.height(14.dp))
+                    LinearProgressIndicator(
+                        progress = { (downloadPercent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                        color = c.accent,
+                        trackColor = c.divider,
+                        drawStopIndicator = {},
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = downloadDetail.ifBlank { "İndiriliyor…" },
+                        color = c.accent,
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                    )
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = onOpenRelease) {
-                Text("GitHub'dan İndir", color = c.accent, fontWeight = FontWeight.SemiBold)
+            if (info.apkUrl.isNotBlank()) {
+                TextButton(
+                    enabled = !isDownloading,
+                    onClick = onDownloadAndInstall,
+                ) {
+                    Text(
+                        text = if (isDownloading) "İndiriliyor…" else "İndir ve Kur",
+                        color = if (isDownloading) c.textMuted else c.accent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            } else {
+                TextButton(onClick = onOpenRelease) {
+                    Text("Tarayıcıda Aç", color = c.accent, fontWeight = FontWeight.SemiBold)
+                }
             }
         },
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onSkipVersion) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (info.apkUrl.isNotBlank()) {
+                    TextButton(enabled = !isDownloading, onClick = onOpenRelease) {
+                        Text("Tarayıcı", color = c.textSub)
+                    }
+                }
+                TextButton(enabled = !isDownloading, onClick = onSkipVersion) {
                     Text("Atla", color = c.textMuted)
                 }
-                TextButton(onClick = onLater) {
+                TextButton(enabled = !isDownloading, onClick = onLater) {
                     Text("Sonra", color = c.textSub)
                 }
             }
