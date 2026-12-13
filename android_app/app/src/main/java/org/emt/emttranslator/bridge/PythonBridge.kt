@@ -51,8 +51,6 @@ class PythonBridge(
         onEvent: (JSONObject) -> Unit,
     ): JSONObject = withContext(Dispatchers.IO) {
         try {
-            val py = Python.getInstance()
-            val builtins = py.builtins
             val cb = EventCallbackAdapter(onEvent)
             val raw = ensureBridge().callAttr("start_translation", source, arc, rangeText, cb).toString()
             JSONObject(raw)
@@ -66,6 +64,14 @@ class PythonBridge(
 
     suspend fun cancelTranslation(): JSONObject = callJson("cancel_translation")
     suspend fun getTranslationProgress(): JSONObject = callJson("get_translation_progress")
+    suspend fun clearLogs(): JSONObject = callJson("clear_logs")
+
+    suspend fun resetChapters(
+        source: String,
+        arc: Int,
+        rangeText: String,
+        resetAll: Boolean = false,
+    ): JSONObject = callJson("reset_chapters", source, arc, rangeText, resetAll)
 
     suspend fun getTocChapters(
         source: String,
@@ -75,6 +81,8 @@ class PythonBridge(
     ): JSONObject = callJson("get_toc_chapters", source, arc, filterMode, query)
 
     suspend fun refreshToc(source: String, arc: Int): JSONObject = callJson("refresh_toc", source, arc)
+    suspend fun translateTocTitles(source: String, arc: Int): JSONObject =
+        callJson("translate_toc_titles", source, arc)
 
     suspend fun getLibraryEntries(filterMode: String = "all", query: String = ""): JSONObject =
         callJson("get_library_entries", filterMode, query)
@@ -100,27 +108,37 @@ class PythonBridge(
     suspend fun deleteOmnibus(epubPath: String): JSONObject =
         callJson("delete_omnibus", epubPath)
 
-    suspend fun getGalleryState(arc: Int): JSONObject =
-        callJson("get_gallery_state", arc)
+    suspend fun getGalleryState(arc: Int, volume: Int = 0): JSONObject =
+        callJson("get_gallery_state", arc, if (volume > 0) volume else null)
 
-    suspend fun refreshGallery(arc: Int): JSONObject =
-        callJson("refresh_gallery", arc)
+    suspend fun refreshGallery(arc: Int, volume: Int = 0): JSONObject =
+        callJson("refresh_gallery", arc, if (volume > 0) volume else null)
 
-    suspend fun ensureGalleryImage(url: String, tier: String = "thumb"): JSONObject =
+    suspend fun ensureGalleryImage(url: String, tier: String = "full"): JSONObject =
         callJson("ensure_gallery_image", url, tier)
+
+    suspend fun clearGalleryCache(): JSONObject =
+        callJson("clear_gallery_cache")
 
     suspend fun getGlossaryEntries(
         filterMode: String = "all",
         query: String = "",
-        limit: Int = 120,
+        limit: Int = 300,
         offset: Int = 0,
-    ): JSONObject = callJson("get_glossary_entries", filterMode, query, limit, offset)
+        category: String = "",
+    ): JSONObject = callJson("get_glossary_entries", filterMode, query, limit, offset, category)
 
     suspend fun upsertGlossaryTerm(src: String, tr: String, category: String = "terms"): JSONObject =
         callJson("upsert_glossary_term", src, tr, category)
 
     suspend fun deleteGlossaryTerm(src: String): JSONObject =
         callJson("delete_glossary_term", src)
+
+    suspend fun exportUserGlossaryJson(): JSONObject =
+        callJson("export_user_glossary_json")
+
+    suspend fun importUserGlossaryJson(rawJson: String): JSONObject =
+        callJson("import_user_glossary_json", rawJson)
 
     suspend fun getGlossarySyncStatus(): JSONObject =
         callJson("get_glossary_sync_status")
@@ -140,17 +158,32 @@ class PythonBridge(
     suspend fun deleteApiKey(index: Int): JSONObject =
         callJson("delete_api_key", index)
 
+    suspend fun reenableApiBlocks(): JSONObject =
+        callJson("reenable_api_blocks")
+
     suspend fun saveModels(models: List<String>): JSONObject {
         val arr = JSONArray()
         models.forEach { arr.put(it) }
         return callJson("save_models", arr.toString())
     }
 
+    suspend fun addModel(modelName: String): JSONObject =
+        callJson("add_model", modelName)
+
+    suspend fun deleteModel(modelName: String): JSONObject =
+        callJson("delete_model", modelName)
+
+    suspend fun resetModels(): JSONObject =
+        callJson("reset_models")
+
     suspend fun checkNewChaptersNow(): JSONObject =
         callJson("check_new_chapters_now")
 
     suspend fun checkAppUpdateNow(force: Boolean = true): JSONObject =
         callJson("check_app_update_now", force)
+
+    suspend fun dismissAppUpdate(version: String): JSONObject =
+        callJson("dismiss_app_update", version)
 }
 
 class EventCallbackAdapter(

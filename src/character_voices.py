@@ -234,7 +234,10 @@ ALL_CHARACTER_VOICE_PROFILES: Tuple[Tuple[str, Tuple[str, ...], str], ...] = ()
 _COMPILED_VOICE_PROFILES: Tuple[Tuple[str, Tuple[re.Pattern, ...], str], ...] = ()
 
 
-def reload_character_voices(user_voices_path: Optional[Path] = None) -> int:
+def reload_character_voices(
+    user_voices_path: Optional[Path] = None,
+    bundled_voices_path: Optional[Path] = None,
+) -> int:
     """Reload active character voice profiles in priority order: curated -> user JSON -> bundled JSON."""
     global ALL_CHARACTER_VOICE_PROFILES, _COMPILED_VOICE_PROFILES, _ACTIVE_USER_VOICES_PATH
 
@@ -257,8 +260,14 @@ def reload_character_voices(user_voices_path: Optional[Path] = None) -> int:
             seen_names.add(name.lower())
             seen_triggers.update(t.lower() for t in triggers)
 
+    resolved_bundled = Path(bundled_voices_path) if bundled_voices_path is not None else _BUNDLED_VOICES_PATH
+    if not resolved_bundled.is_file() and resolved_user_path is not None:
+        sibling = resolved_user_path.parent / "character_voices.json"
+        if sibling.is_file():
+            resolved_bundled = sibling
+
     bundled_profiles = _load_external_voice_profiles(
-        _BUNDLED_VOICES_PATH,
+        resolved_bundled,
         excluded_names=seen_names,
         excluded_triggers=seen_triggers,
     )

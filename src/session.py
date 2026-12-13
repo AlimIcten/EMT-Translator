@@ -48,9 +48,13 @@ class AppSession:
         self._closed = False
         try:
             user_voices_path = self.paths[1] / "user_character_voices.json"
-            if user_voices_path.is_file():
-                from .character_voices import reload_character_voices
-                reload_character_voices(user_voices_path)
+            seeded_voices_path = self.paths[1] / "character_voices.json"
+            from .character_voices import _BUNDLED_VOICES_PATH, reload_character_voices
+            if user_voices_path.is_file() or (not _BUNDLED_VOICES_PATH.is_file() and seeded_voices_path.is_file()):
+                reload_character_voices(
+                    user_voices_path if user_voices_path.is_file() else None,
+                    bundled_voices_path=seeded_voices_path if (not _BUNDLED_VOICES_PATH.is_file() and seeded_voices_path.is_file()) else None,
+                )
         except Exception:
             pass
 

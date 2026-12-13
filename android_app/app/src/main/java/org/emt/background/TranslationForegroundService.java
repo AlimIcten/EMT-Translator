@@ -12,19 +12,25 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
+
+import org.emt.emttranslator.R;
 
 /** Foreground lifetime for the Python translation thread in this same process. */
 public final class TranslationForegroundService extends Service {
     private static final String CHANNEL = "emt_translation_progress";
+    private static final String DONE_CHANNEL = "emt_translation_done";
     private static final int NOTIFICATION = 1001;
+    private static final int DONE_NOTIFICATION = 1002;
     private static String owner;
     private static String state = "stopped";
     private static TranslationForegroundService instance;
     private String serviceOwner;
+    private PowerManager.WakeLock wakeLock;
 
     public static synchronized void begin(Context context, String token) {
         if (owner != null) {
-            throw new IllegalStateException("A translation already owns the service");
+            return;
         }
         owner = token;
         state = "starting";
@@ -35,30 +41,72 @@ public final class TranslationForegroundService extends Service {
         } catch (RuntimeException error) {
             owner = null;
             state = "stopped";
-            throw error;
+        }
+    }
+
+    public static void updateProgress(Context context, String title, String detail, int percent) {
+        try {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (manager == null) return;
+            manager.createNotificationChannel(new NotificationChannel(
+                    CHANNEL, "Çeviri İlerlemesi", NotificationManager.IMPORTANCE_LOW));
+            Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            Notification.Builder builder = new Notification.Builder(context, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_emt)
+                    .setContentTitle(title != null && !title.isEmpty() ? title : "EMT Translator")
+                    .setContentText(detail != null ? detail : "")
+                    .setProgress(100, Math.max(0, Math.min(100, percent)), percent <= 0)
+                    .setOnlyAlertOnce(true)
+                    .setOngoing(true);
+            if (launch != null) {
+                builder.setContentIntent(PendingIntent.getActivity(context, 0, launch,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            }
+            manager.notify(NOTIFICATION, builder.build());
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void showFinishedNotification(Context context, String title, String body) {
+        try {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (manager == null) return;
+            manager.createNotificationChannel(new NotificationChannel(
+                    DONE_CHANNEL, "Çeviri Sonucu", NotificationManager.IMPORTANCE_DEFAULT));
+            Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            Notification.Builder builder = new Notification.Builder(context, DONE_CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_emt)
+                    .setContentTitle(title != null && !title.isEmpty() ? title : "EMT Translator")
+                    .setContentText(body != null ? body : "")
+                    .setAutoCancel(true);
+            if (launch != null) {
+                builder.setContentIntent(PendingIntent.getActivity(context, 1, launch,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            }
+            manager.notify(DONE_NOTIFICATION, builder.build());
+        } catch (Exception ignored) {
         }
     }
 
     public static synchronized String getState(String token) {
-        return token.equals(owner) ? state : "stopped";
+        return token != null && token.equals(owner) ? state : "stopped";
     }
 
     public static void finish(Context context, String token) {
         synchronized (TranslationForegroundService.class) {
-            if (!token.equals(owner)) {
+            if (owner == null || (token != null && !token.equals(owner))) {
                 return;
             }
             owner = null;
             state = "stopped";
         }
-        // Keep lifecycle operations on Android's main thread. Check the token
-        // again when delivered so an old worker cannot stop a newer job.
         new Handler(Looper.getMainLooper()).post(() -> {
             synchronized (TranslationForegroundService.class) {
                 if (owner != null) {
                     return;
                 }
                 if (instance != null) {
+                    instance.releaseWakeLock();
                     instance.stopForeground(STOP_FOREGROUND_REMOVE);
                     instance.stopSelf();
                 }
@@ -66,16 +114,44 @@ public final class TranslationForegroundService extends Service {
         });
     }
 
+    private void acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EMTTranslator:TranslationWakeLock");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire(2 * 60 * 60 * 1000L);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void promoteToForeground() {
         NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(
-                CHANNEL, "Çeviri İlerlemesi", NotificationManager.IMPORTANCE_LOW));
+        if (manager != null) {
+            manager.createNotificationChannel(new NotificationChannel(
+                    CHANNEL, "Çeviri İlerlemesi", NotificationManager.IMPORTANCE_LOW));
+        }
         Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(getApplicationInfo().icon)
+                .setSmallIcon(R.drawable.ic_stat_emt)
                 .setContentTitle("EMT Translator")
-                .setContentText("Çeviri hazırlanıyor…")
-                .setOnlyAlertOnce(true).setOngoing(true);
+                .setContentText("Çeviri sürüyor…")
+                .setOnlyAlertOnce(true)
+                .setOngoing(true);
         if (launch != null) {
             builder.setContentIntent(PendingIntent.getActivity(this, 0, launch,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
@@ -95,11 +171,13 @@ public final class TranslationForegroundService extends Service {
             instance = this;
         }
         try {
+            acquireWakeLock();
             promoteToForeground();
         } catch (RuntimeException error) {
             synchronized (TranslationForegroundService.class) {
                 state = "failed";
             }
+            releaseWakeLock();
             stopSelf();
         }
     }
@@ -119,16 +197,16 @@ public final class TranslationForegroundService extends Service {
         }
         if (valid) {
             try {
+                acquireWakeLock();
                 promoteToForeground();
             } catch (RuntimeException error) {
                 synchronized (TranslationForegroundService.class) {
                     state = "failed";
                 }
+                releaseWakeLock();
                 stopSelf(startId);
             }
         }
-        // A process death leaves the existing checkpoint; never restart an API
-        // job without an explicit user action or persist any key in an Intent.
         return START_NOT_STICKY;
     }
 
@@ -137,12 +215,14 @@ public final class TranslationForegroundService extends Service {
         synchronized (TranslationForegroundService.class) {
             state = "timeout";
         }
+        releaseWakeLock();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
 
     @Override
     public void onDestroy() {
+        releaseWakeLock();
         synchronized (TranslationForegroundService.class) {
             if (instance == this) {
                 instance = null;

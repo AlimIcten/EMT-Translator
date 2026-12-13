@@ -17,21 +17,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,29 +46,39 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.emt.emttranslator.state.EMTViewModel
 import org.emt.emttranslator.ui.components.CompactPillButton
+import org.emt.emttranslator.ui.components.EMTModalBottomSheet
 import org.emt.emttranslator.ui.components.EMTTopBar
 import org.emt.emttranslator.ui.components.ThinDivider
 import org.emt.emttranslator.ui.theme.LocalEMTColors
 import org.emt.emttranslator.ui.theme.PlusJakartaSans
 import org.emt.emttranslator.ui.theme.paletteForId
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TranslateScreen(
     vm: EMTViewModel,
     onOpenSettings: () -> Unit,
+    onStartTranslationRequested: () -> Unit,
+    onCopyText: (String, String) -> Unit,
 ) {
     val c = LocalEMTColors.current
     val palette = paletteForId(vm.themeId)
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var showArcSheet by remember { mutableStateOf(false) }
     var showLogsSheet by remember { mutableStateOf(false) }
+    var showToolsMenu by remember { mutableStateOf(false) }
+    var confirmResetMode by remember { mutableStateOf<String?>(null) } // "range" or "all"
 
     Column(
         modifier = Modifier
@@ -73,9 +89,44 @@ fun TranslateScreen(
             title = "EMT Translator",
             subtitle = "${palette.title} · ${palette.subtitle}",
             onOpenSettings = onOpenSettings,
+            trailing = {
+                Box {
+                    IconButton(onClick = { showToolsMenu = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "Araçlar",
+                            tint = c.textSub,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showToolsMenu,
+                        onDismissRequest = { showToolsMenu = false },
+                        containerColor = c.surface,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Seçili Aralığı Sıfırla", color = c.text, fontFamily = PlusJakartaSans) },
+                            enabled = !vm.progress.isRunning,
+                            onClick = {
+                                showToolsMenu = false
+                                confirmResetMode = "range"
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Tüm Bölümleri Sıfırla", color = c.danger, fontFamily = PlusJakartaSans) },
+                            enabled = !vm.progress.isRunning,
+                            onClick = {
+                                showToolsMenu = false
+                                confirmResetMode = "all"
+                            },
+                        )
+                    }
+                }
+            },
         )
 
-        if (vm.apiKeyCount == 0) {
+        // Only show API key warning AFTER bootstrap confirms 0 keys -> ZERO startup flash!
+        if (vm.isBootstrapped && vm.apiKeyCount == 0) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -89,7 +140,7 @@ fun TranslateScreen(
             ) {
                 Text(
                     text = "Çeviri için Gemini API anahtarı ekleyin",
-                    color = c.text,
+                    color = c.accentSoftOn,
                     fontFamily = PlusJakartaSans,
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp,
@@ -105,11 +156,11 @@ fun TranslateScreen(
             Spacer(Modifier.height(8.dp))
         }
 
-        // HERO: Kaldığın yerden devam (frameless editorial)
+        // HERO: Kaldığın yerden devam (fills form, leaves Start to user per User Decision #4)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+                .padding(horizontal = 20.dp, vertical = 16.dp),
         ) {
             Text(
                 text = "${vm.resume.source.uppercase()} · ARC ${vm.resume.arc}",
@@ -127,18 +178,22 @@ fun TranslateScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Bölüm ${vm.resume.chapterKey}",
+                        text = if (vm.resume.allCatalogCompleted) "Fihrist Tamamlandı" else "Bölüm ${vm.resume.chapterKey}",
                         color = c.text,
                         fontFamily = PlusJakartaSans,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 30.sp,
-                        letterSpacing = (-0.6).sp,
+                        fontSize = 28.sp,
+                        letterSpacing = (-0.5).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(4.dp))
-                    val sub = if (vm.resume.lastCompletedKey != null) {
-                        "Son çevrilen: Arc ${vm.resume.lastCompletedArc ?: vm.resume.arc} · Bölüm ${vm.resume.lastCompletedKey}"
-                    } else {
-                        "Kaldığın yerden hızlıca devam et"
+                    val sub = vm.resume.reason.ifBlank {
+                        if (vm.resume.lastCompletedKey != null) {
+                            "Son çevrilen: Arc ${vm.resume.lastCompletedArc ?: vm.resume.arc} · Bölüm ${vm.resume.lastCompletedKey}"
+                        } else {
+                            "Kaldığın yerden hızlıca seçip başlat"
+                        }
                     }
                     Text(
                         text = sub,
@@ -146,29 +201,21 @@ fun TranslateScreen(
                         fontFamily = PlusJakartaSans,
                         fontWeight = FontWeight.Normal,
                         fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                if (vm.progress.isRunning) {
-                    CompactPillButton(
-                        text = "Durdur",
-                        icon = Icons.Outlined.Stop,
-                        danger = true,
-                        onClick = { vm.cancelTranslation() },
-                    )
-                } else {
-                    CompactPillButton(
-                        text = "Çevir",
-                        icon = Icons.Outlined.PlayArrow,
-                        onClick = {
-                            vm.startTranslation(
-                                source = vm.resume.source,
-                                arc = vm.resume.arc,
-                                range = vm.resume.chapterKey,
-                            )
-                        },
-                    )
-                }
+                CompactPillButton(
+                    text = if (vm.resume.resumeIncomplete) "Devam Seç" else "Seç",
+                    filled = true,
+                    tonal = true,
+                    enabled = !vm.progress.isRunning && !vm.resume.allCatalogCompleted,
+                    onClick = {
+                        focusManager.clearFocus()
+                        vm.applyResumeToForm()
+                    },
+                )
             }
         }
 
@@ -192,7 +239,6 @@ fun TranslateScreen(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
                 )
-                // Clean source toggle
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
@@ -205,13 +251,13 @@ fun TranslateScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (active) c.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
-                                .clickable { vm.selectSource(key) }
+                                .background(if (active) c.accentSoft else Color.Transparent)
+                                .clickable(enabled = !vm.progress.isRunning) { vm.selectSource(key) }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                         ) {
                             Text(
                                 text = label,
-                                color = if (active) c.accent else c.textMuted,
+                                color = if (active) c.accentSoftOn else c.textMuted,
                                 fontFamily = PlusJakartaSans,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
@@ -223,7 +269,6 @@ fun TranslateScreen(
 
             Spacer(Modifier.height(12.dp))
 
-            // Single-row inline controls: [Arc ▾] [range input] [→]
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -231,11 +276,15 @@ fun TranslateScreen(
             ) {
                 Row(
                     modifier = Modifier
-                        .height(42.dp)
+                        .height(44.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(c.surface)
                         .border(1.dp, c.divider, RoundedCornerShape(12.dp))
-                        .clickable { showArcSheet = true }
+                        .clickable(enabled = !vm.progress.isRunning) {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            showArcSheet = true
+                        }
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -255,46 +304,69 @@ fun TranslateScreen(
                     )
                 }
 
-                Box(
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .height(44.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(c.surface)
                         .border(1.dp, c.divider, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.CenterStart,
+                        .padding(start = 12.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (vm.rangeInput.isEmpty()) {
-                        Text(
-                            text = "Örn: 113 veya 113-118",
-                            color = c.textMuted,
-                            fontFamily = PlusJakartaSans,
-                            fontSize = 13.sp,
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (vm.rangeInput.isEmpty()) {
+                            Text(
+                                text = "Örn: 0, 11.5, 75B, 1-5",
+                                color = c.textMuted,
+                                fontFamily = PlusJakartaSans,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = vm.rangeInput,
+                            onValueChange = { vm.rangeInput = it },
+                            enabled = !vm.progress.isRunning,
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = c.text,
+                                fontFamily = PlusJakartaSans,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp,
+                            ),
+                            cursorBrush = SolidColor(c.accent),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    BasicTextField(
-                        value = vm.rangeInput,
-                        onValueChange = { vm.rangeInput = it },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = c.text,
-                            fontFamily = PlusJakartaSans,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                        ),
-                        cursorBrush = SolidColor(c.accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (vm.rangeInput.isNotEmpty() && !vm.progress.isRunning) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable { vm.rangeInput = "" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Temizle",
+                                tint = c.textSub,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(44.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (vm.progress.isRunning) c.surfaceAlt else c.accent)
                         .clickable(enabled = !vm.progress.isRunning) {
-                            vm.startTranslation(vm.selectedSource, vm.selectedArc, vm.rangeInput)
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            onStartTranslationRequested()
                         },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -310,27 +382,76 @@ fun TranslateScreen(
 
         ThinDivider(Modifier.padding(horizontal = 20.dp))
 
-        // LIVE PROGRESS SECTION
+        // LIVE PROGRESS SECTION (Stop button lives HERE alongside the active job!)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
+            val badgeColor = when (vm.progress.badge) {
+                "ÇEVRİLİYOR" -> c.accent
+                "DURDURULUYOR", "DURDURULDU" -> c.warning
+                "TAMAMLANDI" -> c.success
+                "HATA" -> c.danger
+                else -> c.textMuted
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = vm.progress.badge,
+                        color = badgeColor,
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.sp,
+                    )
+                    if (vm.progress.activeModel.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.surface)
+                                .border(1.dp, c.divider, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = vm.progress.activeModel,
+                                color = c.textSub,
+                                fontFamily = PlusJakartaSans,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (vm.progress.isRunning) {
+                    CompactPillButton(
+                        text = if (vm.isCancelling) "Durduruluyor…" else "Durdur",
+                        icon = Icons.Outlined.Stop,
+                        danger = true,
+                        enabled = !vm.isCancelling,
+                        onClick = { vm.cancelTranslation() },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = vm.progress.badge,
-                        color = if (vm.progress.isRunning) c.accent else c.textMuted,
-                        fontFamily = PlusJakartaSans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        letterSpacing = 1.sp,
-                    )
-                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = vm.progress.status,
                         color = c.text,
@@ -339,7 +460,7 @@ fun TranslateScreen(
                         fontSize = 14.sp,
                     )
                     if (vm.progress.detail.isNotBlank()) {
-                        Spacer(Modifier.height(2.dp))
+                        Spacer(Modifier.height(3.dp))
                         Text(
                             text = vm.progress.detail,
                             color = c.textSub,
@@ -348,9 +469,10 @@ fun TranslateScreen(
                         )
                     }
                 }
+                Spacer(Modifier.width(12.dp))
                 Text(
                     text = "%${vm.progress.percent}",
-                    color = if (vm.progress.isRunning) c.accent else c.textSub,
+                    color = if (vm.progress.isRunning) c.accent else badgeColor,
                     fontFamily = PlusJakartaSans,
                     fontWeight = FontWeight.Bold,
                     fontSize = 26.sp,
@@ -362,17 +484,22 @@ fun TranslateScreen(
                 progress = { (vm.progress.percent / 100f).coerceIn(0f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp)
+                    .height(4.dp)
                     .clip(RoundedCornerShape(2.dp)),
-                color = c.accent,
+                color = if (vm.progress.badge == "HATA") c.danger else c.accent,
                 trackColor = c.divider,
+                drawStopIndicator = {},
             )
 
             Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { showLogsSheet = true }
+                    .clickable {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        showLogsSheet = true
+                    }
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -397,12 +524,13 @@ fun TranslateScreen(
     }
 
     if (showArcSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showArcSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-        ) {
-            Column(Modifier.padding(bottom = 28.dp)) {
+        EMTModalBottomSheet(onDismissRequest = { showArcSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 20.dp),
+            ) {
                 Text(
                     text = "Arc Seç (${vm.selectedSource.uppercase()})",
                     color = c.text,
@@ -442,25 +570,50 @@ fun TranslateScreen(
     }
 
     if (showLogsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showLogsSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-        ) {
+        EMTModalBottomSheet(onDismissRequest = { showLogsSheet = false }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(420.dp)
+                    .height(440.dp)
                     .padding(horizontal = 20.dp),
             ) {
-                Text(
-                    text = "İşlem Günlüğü",
-                    color = c.text,
-                    fontFamily = PlusJakartaSans,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    modifier = Modifier.padding(bottom = 10.dp),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "İşlem Günlüğü (${vm.logs.size})",
+                        color = c.text,
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            enabled = vm.logs.isNotEmpty(),
+                            onClick = { onCopyText("EMT Logları", vm.logs.joinToString("\n")) },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = "Logları kopyala",
+                                tint = if (vm.logs.isNotEmpty()) c.textSub else c.textMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        IconButton(
+                            enabled = vm.logs.isNotEmpty(),
+                            onClick = { vm.clearLogs() },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "Logları temizle",
+                                tint = if (vm.logs.isNotEmpty()) c.danger else c.textMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
                 ThinDivider()
                 if (vm.logs.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -472,9 +625,15 @@ fun TranslateScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         items(vm.logs.reversed()) { line ->
+                            val lineColor = when {
+                                line.contains("[Hata]", true) || line.contains("[ERROR]", true) || line.startsWith("Hata:", true) -> c.danger
+                                line.contains("[WARNING]", true) || line.contains("Uyarı", true) -> c.warning
+                                line.contains("tamamlandı", true) || line.contains("[Başladı]", true) -> c.success
+                                else -> c.textSub
+                            }
                             Text(
                                 text = line,
-                                color = c.textSub,
+                                color = lineColor,
                                 fontFamily = PlusJakartaSans,
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
@@ -484,5 +643,48 @@ fun TranslateScreen(
                 }
             }
         }
+    }
+
+    confirmResetMode?.let { mode ->
+        val isAll = mode == "all"
+        AlertDialog(
+            onDismissRequest = { confirmResetMode = null },
+            containerColor = c.surface,
+            titleContentColor = c.text,
+            textContentColor = c.textSub,
+            title = {
+                Text(
+                    text = if (isAll) "Tüm Bölümleri Sıfırla?" else "Seçili Aralığı Sıfırla?",
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = if (isAll) {
+                        "Tüm çeviri checkpoint kayıtları silinecek. Üretilmiş EPUB dosyaları korunur."
+                    } else {
+                        "${vm.selectedSource.uppercase()} Arc ${vm.selectedArc} (${vm.rangeInput.ifBlank { vm.resume.chapterKey }}) aralığındaki kayıtlar sıfırlanacak."
+                    },
+                    fontFamily = PlusJakartaSans,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmResetMode = null
+                        vm.resetChapters(resetAll = isAll)
+                    },
+                ) {
+                    Text("Sıfırla", color = c.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResetMode = null }) {
+                    Text("Vazgeç", color = c.textSub)
+                }
+            },
+        )
     }
 }

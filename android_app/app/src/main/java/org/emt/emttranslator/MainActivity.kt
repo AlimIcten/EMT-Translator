@@ -1,54 +1,88 @@
 package org.emt.emttranslator
 
+import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModelProvider
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import org.emt.emttranslator.bridge.PythonBridge
+import org.emt.emttranslator.state.AppUpdateInfo
 import org.emt.emttranslator.state.EMTViewModel
 import org.emt.emttranslator.ui.components.FloatingPillNavBar
 import org.emt.emttranslator.ui.components.MainTab
 import org.emt.emttranslator.ui.screens.ChaptersScreen
+import org.emt.emttranslator.ui.screens.GalleryFullscreenOverlay
 import org.emt.emttranslator.ui.screens.GalleryScreen
 import org.emt.emttranslator.ui.screens.GlossaryScreen
 import org.emt.emttranslator.ui.screens.LibraryScreen
@@ -57,6 +91,7 @@ import org.emt.emttranslator.ui.screens.SettingsScreen
 import org.emt.emttranslator.ui.screens.TranslateScreen
 import org.emt.emttranslator.ui.theme.EMTTheme
 import org.emt.emttranslator.ui.theme.LocalEMTColors
+import org.emt.emttranslator.ui.theme.PlusJakartaSans
 import org.emt.emttranslator.ui.theme.paletteForId
 import java.io.File
 
@@ -64,15 +99,48 @@ private sealed interface OverlayRoute {
     data object None : OverlayRoute
     data object Settings : OverlayRoute
     data class Reader(val chapterId: String) : OverlayRoute
+    data class GalleryViewer(val startIndex: Int) : OverlayRoute
 }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var viewModel: EMTViewModel
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* optional notification permission result */ }
+
+    private val importGlossaryLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                if (raw.isNotBlank()) {
+                    viewModel.importGlossaryJson(raw)
+                } else {
+                    viewModel.showMessage("Seçilen dosya boş.")
+                }
+            } catch (_: Exception) {
+                viewModel.showMessage("Sözlük dosyası okunamadı.")
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
         val app = application as EMTApplication
         val bridge = PythonBridge(app.dataRoot, app.seedRoot)
-        val viewModel = EMTViewModel(bridge)
+        viewModel = ViewModelProvider(this, EMTViewModel.Factory(bridge, app))[EMTViewModel::class.java]
+
+        // Apply cached theme background synchronously BEFORE first frame so zero flash occurs!
+        val initialPalette = paletteForId(viewModel.themeId)
+        window.decorView.setBackgroundColor(initialPalette.bg.toArgb())
+        val initialBarStyle = if (initialPalette.isLight) {
+            SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = initialBarStyle, navigationBarStyle = initialBarStyle)
 
         setContent {
             var overlay by remember { mutableStateOf<OverlayRoute>(OverlayRoute.None) }
@@ -87,8 +155,12 @@ class MainActivity : ComponentActivity() {
                 viewModel.themeId
             }
             val palette = paletteForId(effectiveThemeId)
+            val useDarkBars = overlay is OverlayRoute.GalleryViewer || !palette.isLight
             SideEffect {
-                val barStyle = if (palette.isLight) {
+                window.decorView.setBackgroundColor(
+                    if (overlay is OverlayRoute.GalleryViewer) android.graphics.Color.BLACK else palette.bg.toArgb()
+                )
+                val barStyle = if (!useDarkBars) {
                     SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
                 } else {
                     SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -101,67 +173,180 @@ class MainActivity : ComponentActivity() {
                     vm = viewModel,
                     overlay = overlay,
                     onOverlayChange = { overlay = it },
+                    onEnsureNotificationPermission = { ensureNotificationPermission() },
                     onOpenExternalFile = { path -> openExternalEpub(path) },
                     onShareFile = { path -> shareLocalFile(path) },
+                    onSaveImageToGallery = { path, title -> saveImageToGallery(path, title) },
+                    onCopyText = { label, text -> copyToClipboard(label, text) },
+                    onExportGlossaryJson = { jsonText, count -> exportGlossaryJsonToShare(jsonText, count) },
+                    onRequestImportGlossary = { importGlossaryLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
                     onScheduleUpdateCheck = { hours -> scheduleUpdateCheckJob(hours) },
-                    onRequestBatteryOptimization = { requestIgnoreBatteryOptimization(viewModel) },
+                    onRequestBatteryOptimization = { requestIgnoreBatteryOptimization() },
+                    onIsBatteryOptimizationExempt = { isBatteryOptimizationExempt() },
                     onOpenUrl = { url -> openExternalUrl(url) },
                 )
             }
         }
     }
 
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    /**
+     * Launch direct ACTION_VIEW (no Intent.createChooser!) so Android's ResolverActivity
+     * offers "Always / Just once" ("Her zaman / Yalnızca bir kez") for EPUB reader apps.
+     */
     private fun openExternalEpub(path: String) {
         try {
             val f = File(path)
-            if (!f.isFile) return
+            if (!f.isFile) {
+                viewModel.showMessage("EPUB dosyası bulunamadı.")
+                return
+            }
             val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", f)
-            val mime = if (path.endsWith(".epub", true)) "application/epub+zip" else "*/*"
+            val mime = guessMimeType(f.name)
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mime)
                 clipData = ClipData.newRawUri(f.name, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            if (viewIntent.resolveActivity(packageManager) != null) {
-                startActivity(Intent.createChooser(viewIntent, "EPUB Uygulamasıyla Aç"))
-            } else {
+            try {
+                startActivity(viewIntent)
+            } catch (_: ActivityNotFoundException) {
+                viewModel.showMessage("Kurulu EPUB okuyucu bulunamadı; paylaşım menüsü açılıyor.")
                 shareLocalFile(path)
             }
         } catch (_: Exception) {
-            shareLocalFile(path)
+            viewModel.showMessage("Dosya açılamadı.")
         }
     }
 
     private fun shareLocalFile(path: String) {
         try {
             val f = File(path)
-            if (!f.isFile) return
+            if (!f.isFile) {
+                viewModel.showMessage("Paylaşılacak dosya bulunamadı.")
+                return
+            }
             val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", f)
+            val mime = guessMimeType(f.name)
+            val title = when {
+                mime.startsWith("image/") -> "Görseli Paylaş"
+                mime == "application/json" -> "Sözlüğü Paylaş"
+                else -> "EPUB Paylaş"
+            }
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = if (path.endsWith(".epub", true)) "application/epub+zip" else "*/*"
+                type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
                 clipData = ClipData.newRawUri(f.name, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(Intent.createChooser(intent, "EPUB Paylaş"))
+            val chooser = Intent.createChooser(intent, title).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(chooser)
         } catch (_: Exception) {
+            viewModel.showMessage("Dosya paylaşılamadı.")
         }
+    }
+
+    private fun saveImageToGallery(path: String, title: String) {
+        try {
+            val f = File(path)
+            if (!f.isFile) {
+                viewModel.showMessage("Görsel dosyası bulunamadı.")
+                return
+            }
+            val ext = f.extension.lowercase().ifBlank { "jpg" }
+            val mime = if (ext == "png") "image/png" else "image/jpeg"
+            val safeName = title.replace(Regex("[^a-zA-Z0-9._-]+"), "_").take(50).ifBlank { "ReZero_Illust" }
+            val fileName = "${safeName}_${System.currentTimeMillis() % 10000}.$ext"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, mime)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/EMT_Translator")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (uri == null) {
+                viewModel.showMessage("Görsel galeriye kaydedilemedi.")
+                return
+            }
+            contentResolver.openOutputStream(uri)?.use { out ->
+                f.inputStream().use { inp -> inp.copyTo(out) }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+            }
+            viewModel.showMessage("Görsel Pictures/EMT_Translator klasörüne kaydedildi")
+        } catch (_: Exception) {
+            viewModel.showMessage("Görsel kaydedilemedi.")
+        }
+    }
+
+    private fun exportGlossaryJsonToShare(jsonText: String, count: Int) {
+        try {
+            val out = File(cacheDir, "emt_user_glossary.json")
+            out.writeText(jsonText, Charsets.UTF_8)
+            viewModel.showMessage("$count özel terim dışa aktarılıyor…")
+            shareLocalFile(out.absolutePath)
+        } catch (_: Exception) {
+            viewModel.showMessage("Sözlük dışa aktarılamadı.")
+        }
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+            viewModel.showMessage("Panoya kopyalandı")
+        } catch (_: Exception) {
+            viewModel.showMessage("Kopyalanamadı")
+        }
+    }
+
+    private fun guessMimeType(name: String): String = when {
+        name.endsWith(".epub", true) -> "application/epub+zip"
+        name.endsWith(".png", true) -> "image/png"
+        name.endsWith(".jpg", true) || name.endsWith(".jpeg", true) -> "image/jpeg"
+        name.endsWith(".webp", true) -> "image/webp"
+        name.endsWith(".json", true) -> "application/json"
+        else -> "*/*"
     }
 
     private fun scheduleUpdateCheckJob(hours: Int) {
         try {
             val cls = Class.forName("org.emt.background.UpdateCheckJobService")
-            val method = cls.getMethod("schedule", android.content.Context::class.java, Long::class.javaPrimitiveType)
+            val method = cls.getMethod("schedule", Context::class.java, Long::class.javaPrimitiveType)
             method.invoke(null, this, hours.toLong() * 3600_000L)
         } catch (_: Exception) {
         }
     }
 
-    private fun requestIgnoreBatteryOptimization(vm: EMTViewModel) {
-        try {
+    private fun isBatteryOptimizationExempt(): Boolean {
+        return try {
             val pm = getSystemService(PowerManager::class.java)
-            if (pm != null && pm.isIgnoringBatteryOptimizations(packageName)) {
-                vm.showMessage("Pil optimizasyonu zaten devre dışı.")
+            pm?.isIgnoringBatteryOptimizations(packageName) == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun requestIgnoreBatteryOptimization() {
+        try {
+            if (isBatteryOptimizationExempt()) {
+                viewModel.showMessage("Pil optimizasyonu zaten devre dışı.")
                 return
             }
             val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
@@ -169,7 +354,7 @@ class MainActivity : ComponentActivity() {
             }
             startActivity(intent)
         } catch (_: Exception) {
-            vm.showMessage("Pil ayarları açılamadı.")
+            viewModel.showMessage("Pil ayarları açılamadı.")
         }
     }
 
@@ -177,6 +362,7 @@ class MainActivity : ComponentActivity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: Exception) {
+            viewModel.showMessage("Bağlantı açılamadı.")
         }
     }
 }
@@ -186,114 +372,310 @@ private fun EMTAppShell(
     vm: EMTViewModel,
     overlay: OverlayRoute,
     onOverlayChange: (OverlayRoute) -> Unit,
+    onEnsureNotificationPermission: () -> Unit,
     onOpenExternalFile: (String) -> Unit,
     onShareFile: (String) -> Unit,
+    onSaveImageToGallery: (String, String) -> Unit,
+    onCopyText: (String, String) -> Unit,
+    onExportGlossaryJson: (String, Int) -> Unit,
+    onRequestImportGlossary: () -> Unit,
     onScheduleUpdateCheck: (Int) -> Unit,
     onRequestBatteryOptimization: () -> Unit,
+    onIsBatteryOptimizationExempt: () -> Boolean,
     onOpenUrl: (String) -> Unit,
 ) {
     val c = LocalEMTColors.current
-    var activeTab by remember { mutableStateOf(MainTab.TRANSLATE) }
+    val scope = rememberCoroutineScope()
+    val pagerState = rememberPagerState(initialPage = MainTab.TRANSLATE.ordinal) { MainTab.entries.size }
+    val activeTab = MainTab.entries[pagerState.currentPage.coerceIn(0, MainTab.entries.lastIndex)]
     val snackbarHostState = remember { SnackbarHostState() }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
 
+    // Replace queued snackbars immediately instead of stacking 5x repeats!
     LaunchedEffect(Unit) {
-        vm.toast.collect { msg ->
-            snackbarHostState.showSnackbar(msg)
+        vm.toast.collectLatest { msg ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
         }
     }
 
-    BackHandler(enabled = overlay != OverlayRoute.None) {
-        onOverlayChange(OverlayRoute.None)
+    // Hierarchical Back navigation: Overlay -> Translate tab -> Active-translation guard
+    BackHandler(enabled = overlay != OverlayRoute.None || activeTab != MainTab.TRANSLATE || vm.progress.isRunning) {
+        when {
+            overlay != OverlayRoute.None -> onOverlayChange(OverlayRoute.None)
+            activeTab != MainTab.TRANSLATE -> scope.launch {
+                pagerState.animateScrollToPage(MainTab.TRANSLATE.ordinal)
+            }
+            vm.progress.isRunning -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs < 2500L) {
+                    // Let next back exit or minimize
+                } else {
+                    lastBackPressMs = now
+                    vm.showMessage("Çeviri sürüyor — arka planda devam edecektir.")
+                }
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(c.bg)) {
-        when (overlay) {
-            OverlayRoute.None -> {
-                Scaffold(
-                    containerColor = c.bg,
-                    bottomBar = {
-                        if (!imeVisible) {
-                            FloatingPillNavBar(
-                                activeTab = activeTab,
-                                onSelect = { activeTab = it },
+        // Keep main Scaffold alive beneath Overlays so Library/Chapters scroll states are NEVER lost!
+        Scaffold(
+            containerColor = c.bg,
+            bottomBar = {
+                if (!imeVisible && overlay == OverlayRoute.None) {
+                    FloatingPillNavBar(
+                        activeTab = activeTab,
+                        isTranslating = vm.progress.isRunning,
+                        onSelect = { tab ->
+                            scope.launch { pagerState.animateScrollToPage(tab.ordinal) }
+                        },
+                    )
+                }
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(c.bg)
+                    .statusBarsPadding()
+                    .imePadding()
+                    .padding(bottom = innerPadding.calculateBottomPadding()),
+            ) {
+                // Global subtle active-translation indicator when browsing other tabs
+                if (vm.progress.isRunning && activeTab != MainTab.TRANSLATE) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.surface)
+                            .clickable {
+                                scope.launch { pagerState.animateScrollToPage(MainTab.TRANSLATE.ordinal) }
+                            }
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Çeviri sürüyor · ${vm.progress.detail.ifBlank { vm.progress.status }}",
+                                color = c.text,
+                                fontFamily = PlusJakartaSans,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "%${vm.progress.percent}",
+                                color = c.accent,
+                                fontFamily = PlusJakartaSans,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(start = 8.dp),
                             )
                         }
-                    },
-                ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(c.bg)
-                            .statusBarsPadding()
-                            .padding(bottom = innerPadding.calculateBottomPadding()),
-                    ) {
-                        AnimatedContent(
-                            targetState = activeTab,
-                            transitionSpec = {
-                                val forward = targetState.ordinal >= initialState.ordinal
-                                val fadeSpec = tween<Float>(160, easing = FastOutSlowInEasing)
-                                val slideSpec = tween<IntOffset>(160, easing = FastOutSlowInEasing)
-                                (fadeIn(fadeSpec) + slideInHorizontally(slideSpec) { if (forward) 28 else -28 }) togetherWith
-                                    (fadeOut(tween(110)) + slideOutHorizontally(slideSpec) { if (forward) -20 else 20 })
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { (vm.progress.percent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                            color = c.accent,
+                            trackColor = c.surfaceAlt,
+                            drawStopIndicator = {},
+                        )
+                    }
+                }
+
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    userScrollEnabled = overlay == OverlayRoute.None,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { page ->
+                    when (MainTab.entries[page]) {
+                        MainTab.TRANSLATE -> TranslateScreen(
+                            vm = vm,
+                            onOpenSettings = { onOverlayChange(OverlayRoute.Settings) },
+                            onStartTranslationRequested = {
+                                onEnsureNotificationPermission()
+                                vm.startTranslation()
                             },
-                            label = "mainTab",
-                        ) { tab ->
-                            when (tab) {
-                                MainTab.TRANSLATE -> TranslateScreen(
-                                    vm = vm,
-                                    onOpenSettings = { onOverlayChange(OverlayRoute.Settings) },
-                                )
-                                MainTab.CHAPTERS -> ChaptersScreen(
-                                    vm = vm,
-                                    onOpenSettings = { onOverlayChange(OverlayRoute.Settings) },
-                                    onOpenExternalFile = onOpenExternalFile,
-                                    onNavigateToTranslate = { activeTab = MainTab.TRANSLATE },
-                                )
-                                MainTab.LIBRARY -> LibraryScreen(
-                                    vm = vm,
-                                    onOpenSettings = { onOverlayChange(OverlayRoute.Settings) },
-                                    onOpenExternalFile = onOpenExternalFile,
-                                    onOpenReader = { id ->
-                                        vm.openReader(id)
-                                        onOverlayChange(OverlayRoute.Reader(id))
-                                    },
-                                    onShareFile = onShareFile,
-                                )
-                                MainTab.GALLERY -> GalleryScreen(
-                                    vm = vm,
-                                    onOpenSettings = { onOverlayChange(OverlayRoute.Settings) },
-                                )
-                                MainTab.GLOSSARY -> GlossaryScreen(
-                                    vm = vm,
-                                    onOpenSettings = { onOverlayChange(OverlayRoute.Settings) },
-                                )
-                            }
-                        }
+                            onCopyText = onCopyText,
+                        )
+                        MainTab.CHAPTERS -> ChaptersScreen(
+                            vm = vm,
+                            onOpenSettings = { onOverlayChange(OverlayRoute.Settings) },
+                            onOpenExternalFile = onOpenExternalFile,
+                            onOpenReader = { id ->
+                                vm.openReader(id) { onOverlayChange(OverlayRoute.None) }
+                                onOverlayChange(OverlayRoute.Reader(id))
+                            },
+                            onStartChapterQuick = { source, arc, key ->
+                                onEnsureNotificationPermission()
+                                vm.startTranslation(source, arc, key)
+                                scope.launch { pagerState.animateScrollToPage(MainTab.TRANSLATE.ordinal) }
+                            },
+                            onNavigateToTranslate = {
+                                scope.launch { pagerState.animateScrollToPage(MainTab.TRANSLATE.ordinal) }
+                            },
+                        )
+                        MainTab.LIBRARY -> LibraryScreen(
+                            vm = vm,
+                            onOpenSettings = { onOverlayChange(OverlayRoute.Settings) },
+                            onOpenExternalFile = onOpenExternalFile,
+                            onOpenReader = { id ->
+                                vm.openReader(id) { onOverlayChange(OverlayRoute.None) }
+                                onOverlayChange(OverlayRoute.Reader(id))
+                            },
+                            onShareFile = onShareFile,
+                            onResumeInTranslate = { source, arc, key ->
+                                vm.prepareChapterForTranslation(source, arc, key)
+                                scope.launch { pagerState.animateScrollToPage(MainTab.TRANSLATE.ordinal) }
+                            },
+                        )
+                        MainTab.GALLERY -> GalleryScreen(
+                            vm = vm,
+                            onOpenSettings = { onOverlayChange(OverlayRoute.Settings) },
+                            onOpenFullscreen = { idx -> onOverlayChange(OverlayRoute.GalleryViewer(idx)) },
+                        )
+                        MainTab.GLOSSARY -> GlossaryScreen(
+                            vm = vm,
+                            onOpenSettings = { onOverlayChange(OverlayRoute.Settings) },
+                            onExportJson = onExportGlossaryJson,
+                            onImportJsonRequested = onRequestImportGlossary,
+                        )
                     }
                 }
             }
+        }
+
+        // Overlays layered on top so underlying Pager & LazyColumn scroll positions persist
+        when (overlay) {
+            OverlayRoute.None -> Unit
             OverlayRoute.Settings -> SettingsScreen(
                 vm = vm,
                 onBack = { onOverlayChange(OverlayRoute.None) },
                 onScheduleUpdateCheck = onScheduleUpdateCheck,
                 onRequestBatteryOptimization = onRequestBatteryOptimization,
+                onIsBatteryOptimizationExempt = onIsBatteryOptimizationExempt,
                 onOpenUrl = onOpenUrl,
             )
             is OverlayRoute.Reader -> ReaderScreen(
                 vm = vm,
                 onBack = { onOverlayChange(OverlayRoute.None) },
+                onOpenExternalFile = onOpenExternalFile,
+            )
+            is OverlayRoute.GalleryViewer -> GalleryFullscreenOverlay(
+                vm = vm,
+                startIndex = overlay.startIndex,
+                onDismiss = { onOverlayChange(OverlayRoute.None) },
+                onSaveImage = onSaveImageToGallery,
+                onShareFile = onShareFile,
             )
         }
 
-        // Topmost SnackbarHost: always visible above Settings, Reader, and soft keyboard (IME)
+        // App Update confirmation modal (shows release notes before opening browser)
+        vm.pendingAppUpdate?.let { upd ->
+            AppUpdateDialog(
+                info = upd,
+                currentVersion = vm.version,
+                onOpenRelease = {
+                    vm.dismissPendingAppUpdate(skipVersion = false)
+                    onOpenUrl(upd.releaseUrl)
+                },
+                onSkipVersion = { vm.dismissPendingAppUpdate(skipVersion = true) },
+                onLater = { vm.dismissPendingAppUpdate(skipVersion = false) },
+            )
+        }
+
+        // Matte themed topmost SnackbarHost (never glaring white on dark themes!)
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .imePadding()
                 .navigationBarsPadding()
-                .padding(bottom = if (overlay == OverlayRoute.None && !imeVisible) 76.dp else 12.dp),
-        )
+                .padding(horizontal = 16.dp)
+                .padding(
+                    bottom = when {
+                        overlay is OverlayRoute.GalleryViewer -> 72.dp
+                        overlay == OverlayRoute.None && !imeVisible -> 74.dp
+                        else -> 12.dp
+                    },
+                ),
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                containerColor = c.snackbarBg,
+                contentColor = c.snackbarOn,
+                shape = RoundedCornerShape(14.dp),
+            )
+        }
     }
+}
+
+@Composable
+private fun AppUpdateDialog(
+    info: AppUpdateInfo,
+    currentVersion: String,
+    onOpenRelease: () -> Unit,
+    onSkipVersion: () -> Unit,
+    onLater: () -> Unit,
+) {
+    val c = LocalEMTColors.current
+    AlertDialog(
+        onDismissRequest = onLater,
+        containerColor = c.surface,
+        titleContentColor = c.text,
+        textContentColor = c.textSub,
+        title = {
+            Column {
+                Text(
+                    text = "Yeni Sürüm Mevcut: v${info.latestVersion}",
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                )
+                Text(
+                    text = "Mevcut sürüm: v$currentVersion",
+                    color = c.textMuted,
+                    fontFamily = PlusJakartaSans,
+                    fontSize = 12.sp,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = info.notes.ifBlank { "GitHub Releases üzerinde yeni sürüm yayınlandı." },
+                    color = c.textSub,
+                    fontFamily = PlusJakartaSans,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onOpenRelease) {
+                Text("GitHub'dan İndir", color = c.accent, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onSkipVersion) {
+                    Text("Atla", color = c.textMuted)
+                }
+                TextButton(onClick = onLater) {
+                    Text("Sonra", color = c.textSub)
+                }
+            }
+        },
+    )
 }

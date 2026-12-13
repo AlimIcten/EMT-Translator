@@ -22,13 +22,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.FormatListBulleted
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Translate
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +42,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.emt.emttranslator.ui.theme.LocalEMTColors
@@ -58,6 +60,7 @@ enum class MainTab(val label: String, val icon: ImageVector) {
 fun FloatingPillNavBar(
     activeTab: MainTab,
     onSelect: (MainTab) -> Unit,
+    isTranslating: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalEMTColors.current
@@ -65,58 +68,75 @@ fun FloatingPillNavBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             modifier = Modifier
-                .shadow(14.dp, RoundedCornerShape(30.dp), ambientColor = Color.Black.copy(alpha = 0.35f))
-                .clip(RoundedCornerShape(30.dp))
+                .shadow(12.dp, RoundedCornerShape(28.dp), ambientColor = Color.Black.copy(alpha = 0.28f))
+                .clip(RoundedCornerShape(28.dp))
                 .background(c.pillBg)
-                .border(1.dp, c.pillBorder, RoundedCornerShape(30.dp))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .border(1.dp, c.pillBorder, RoundedCornerShape(28.dp))
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MainTab.entries.forEach { tab ->
                 val selected = tab == activeTab
                 val pillColor by animateColorAsState(
                     targetValue = if (selected) c.accentSoft else Color.Transparent,
-                    animationSpec = tween(180, easing = FastOutSlowInEasing),
+                    animationSpec = tween(170, easing = FastOutSlowInEasing),
                     label = "pillBg",
                 )
                 val contentColor by animateColorAsState(
-                    targetValue = if (selected) c.accent else c.textMuted,
-                    animationSpec = tween(180, easing = FastOutSlowInEasing),
+                    targetValue = if (selected) c.accentSoftOn else c.textMuted,
+                    animationSpec = tween(170, easing = FastOutSlowInEasing),
                     label = "pillFg",
                 )
                 Row(
                     modifier = Modifier
                         .height(40.dp)
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(pillColor)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = { onSelect(tab) },
                         )
-                        .padding(horizontal = if (selected) 14.dp else 11.dp),
+                        .padding(horizontal = if (selected) 12.dp else 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = contentColor,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Box {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = contentColor,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        if (tab == MainTab.TRANSLATE && isTranslating && !selected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(c.accent),
+                            )
+                        }
+                    }
                     AnimatedVisibility(
                         visible = selected,
-                        enter = fadeIn(tween(150)) + expandHorizontally(tween(180)),
-                        exit = fadeOut(tween(110)) + shrinkHorizontally(tween(160)),
+                        enter = fadeIn(tween(140)) + expandHorizontally(
+                            animationSpec = tween(170, easing = FastOutSlowInEasing),
+                            expandFrom = Alignment.Start,
+                        ),
+                        exit = fadeOut(tween(100)) + shrinkHorizontally(
+                            animationSpec = tween(140, easing = FastOutSlowInEasing),
+                            shrinkTowards = Alignment.Start,
+                        ),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 text = tab.label,
                                 color = contentColor,
@@ -124,6 +144,8 @@ fun FloatingPillNavBar(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
                                 maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
                             )
                         }
                     }

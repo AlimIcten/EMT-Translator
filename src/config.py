@@ -504,6 +504,10 @@ class ConfigManager:
         gl = data.get("glossary", {})
         raw_gl_path = gl.get("path", "glossary.json")
         full_gl_path = self.app_dir / raw_gl_path if not Path(raw_gl_path).is_absolute() else Path(raw_gl_path)
+        if not full_gl_path.is_file() and not Path(raw_gl_path).is_absolute():
+            seeded_gl_path = self.internal_dir / raw_gl_path
+            if seeded_gl_path.is_file():
+                full_gl_path = seeded_gl_path
 
         config.glossary = GlossaryConfig(
             enabled=gl.get("enabled", True),

@@ -1,5 +1,7 @@
 package org.emt.emttranslator.state
 
+import org.emt.emttranslator.BuildConfig
+
 data class ResumeInfo(
     val source: String = "syosetu",
     val arc: Int = 10,
@@ -7,21 +9,30 @@ data class ResumeInfo(
     val hasHistory: Boolean = false,
     val lastCompletedArc: Int? = null,
     val lastCompletedKey: String? = null,
+    val resumeIncomplete: Boolean = false,
+    val allCatalogCompleted: Boolean = false,
     val reason: String = "",
 )
 
 data class TranslationProgressInfo(
     val isRunning: Boolean = false,
-    val status: String = "Hazır",
+    val status: String = "Kaynak ve bölüm seçip başlayabilirsiniz.",
     val badge: String = "HAZIR",
     val percent: Int = 0,
     val detail: String = "",
+    val activeModel: String = "",
+    val rangeLabel: String = "",
+    val activeSource: String = "",
+    val activeArc: Int = 0,
+    val activeRange: String = "",
 )
 
 data class TocChapterItem(
     val chapterKey: String,
     val chapterId: String,
     val title: String,
+    val originalTitle: String = "",
+    val isInterlude: Boolean = false,
     val status: String, // "completed", "partial", "pending"
     val progressPercent: Int,
     val isRead: Boolean,
@@ -32,6 +43,7 @@ data class LibraryChapterItem(
     val chapterKey: String,
     val arcNumber: Int,
     val sourceType: String,
+    val sourceLabel: String = "",
     val title: String,
     val isComplete: Boolean,
     val isRead: Boolean,
@@ -40,7 +52,9 @@ data class LibraryChapterItem(
     val currentIndex: Int,
     val totalParagraphs: Int,
     val epubPath: String,
+    val errorBadge: String = "",
     val isOmnibus: Boolean = false,
+    val subtitle: String = "",
     val sizeMb: Double = 0.0,
 )
 
@@ -58,6 +72,7 @@ data class ReaderChapterState(
     val isRead: Boolean = false,
     val savedBlockIndex: Int = 0,
     val savedProgress: Float = 0f,
+    val prevChapterId: String = "",
     val nextChapterId: String = "",
     val epubPath: String = "",
     val blocks: List<ReaderBlock> = emptyList(),
@@ -67,7 +82,9 @@ data class ReaderChapterState(
 data class GalleryItem(
     val id: String,
     val volume: String,
+    val volumeNumber: Int = 0,
     val caption: String,
+    val kind: String = "illustration",
     val thumbUrl: String,
     val fullUrl: String,
     val thumbPath: String,
@@ -78,6 +95,7 @@ data class GlossaryEntryItem(
     val src: String,
     val tr: String,
     val category: String,
+    val categoryLabel: String = category,
     val isCustom: Boolean,
 )
 
@@ -94,8 +112,15 @@ data class IntervalOption(
     val label: String,
 )
 
+data class AppUpdateInfo(
+    val latestVersion: String,
+    val releaseUrl: String,
+    val apkUrl: String,
+    val notes: String,
+)
+
 data class SettingsState(
-    val version: String = "2.0.0",
+    val version: String = BuildConfig.VERSION_NAME,
     val uiTheme: String = "emilia",
     val uiReaderTheme: String = "same",
     val uiReaderFontSize: Int = 16,

@@ -3,8 +3,6 @@ package org.emt.emttranslator.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,27 +15,30 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,8 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,13 +55,14 @@ import androidx.compose.ui.unit.sp
 import org.emt.emttranslator.state.EMTViewModel
 import org.emt.emttranslator.state.LibraryChapterItem
 import org.emt.emttranslator.ui.components.CompactPillButton
+import org.emt.emttranslator.ui.components.EMTModalBottomSheet
+import org.emt.emttranslator.ui.components.EMTSearchBar
 import org.emt.emttranslator.ui.components.EMTTopBar
 import org.emt.emttranslator.ui.components.ThinDivider
 import org.emt.emttranslator.ui.components.UnderlinedFilterRow
 import org.emt.emttranslator.ui.theme.LocalEMTColors
 import org.emt.emttranslator.ui.theme.PlusJakartaSans
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     vm: EMTViewModel,
@@ -69,9 +70,11 @@ fun LibraryScreen(
     onOpenExternalFile: (String) -> Unit,
     onOpenReader: (String) -> Unit,
     onShareFile: (String) -> Unit,
+    onResumeInTranslate: (String, Int, String) -> Unit,
 ) {
     val c = LocalEMTColors.current
     var menuItem by remember { mutableStateOf<LibraryChapterItem?>(null) }
+    var deleteConfirmItem by remember { mutableStateOf<LibraryChapterItem?>(null) }
     var showOmnibusSheet by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -88,43 +91,17 @@ fun LibraryScreen(
             },
         )
 
-        // Search row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 4.dp)
-                .height(40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(c.surface)
-                .border(1.dp, c.divider, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Search,
-                contentDescription = null,
-                tint = c.textMuted,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Box(Modifier.weight(1f)) {
-                if (vm.libraryQuery.isEmpty()) {
-                    Text("Kütüphanede ara…", color = c.textMuted, fontFamily = PlusJakartaSans, fontSize = 13.sp)
-                }
-                BasicTextField(
-                    value = vm.libraryQuery,
-                    onValueChange = { vm.setLibrarySearchQuery(it) },
-                    singleLine = true,
-                    textStyle = TextStyle(color = c.text, fontFamily = PlusJakartaSans, fontSize = 13.sp),
-                    cursorBrush = SolidColor(c.accent),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
+        EMTSearchBar(
+            query = vm.libraryQuery,
+            onQueryChange = { vm.setLibrarySearchQuery(it) },
+            placeholder = "Kütüphanede ara…",
+            modifier = Modifier.padding(vertical = 4.dp),
+        )
 
         UnderlinedFilterRow(
             items = listOf(
                 "all" to "Tümü (${vm.libraryTotalCount})",
+                "completed" to "Tamamlanan (${vm.libraryCompletedCount})",
                 "unread" to "Okunmadı (${vm.libraryUnreadCount})",
                 "incomplete" to "Yarım (${vm.libraryIncompleteCount})",
                 "omnibus" to "Omnibus (${vm.libraryOmnibusCount})",
@@ -140,12 +117,28 @@ fun LibraryScreen(
             }
         } else if (vm.libraryItems.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "Bu filtrede kayıtlı bölüm yok",
-                    color = c.textSub,
-                    fontFamily = PlusJakartaSans,
-                    fontSize = 14.sp,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (vm.libraryFilter == "omnibus") {
+                            "Henüz Omnibus kitabı oluşturulmadı"
+                        } else {
+                            "Bu filtrede kayıtlı bölüm yok"
+                        },
+                        color = c.textSub,
+                        fontFamily = PlusJakartaSans,
+                        fontSize = 14.sp,
+                    )
+                    if (vm.libraryFilter == "omnibus") {
+                        Spacer(Modifier.height(12.dp))
+                        CompactPillButton(
+                            text = "Yeni Omnibus Oluştur",
+                            icon = Icons.Outlined.Add,
+                            filled = true,
+                            tonal = true,
+                            onClick = { showOmnibusSheet = true },
+                        )
+                    }
+                }
             }
         } else {
             LazyColumn(
@@ -157,18 +150,22 @@ fun LibraryScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                if (item.isOmnibus) {
-                                    if (item.epubPath.isNotBlank()) onOpenExternalFile(item.epubPath)
-                                } else if (item.isComplete) {
-                                    if (item.epubPath.isNotBlank()) {
-                                        onOpenExternalFile(item.epubPath)
-                                    } else {
-                                        vm.exportChapterEpub(item.chapterId, silent = true) { path ->
-                                            onOpenExternalFile(path)
+                                when {
+                                    item.isOmnibus -> {
+                                        if (item.epubPath.isNotBlank()) onOpenExternalFile(item.epubPath)
+                                    }
+                                    item.isComplete -> {
+                                        if (item.epubPath.isNotBlank()) {
+                                            onOpenExternalFile(item.epubPath)
+                                        } else {
+                                            vm.exportChapterEpub(item.chapterId, silent = true) { path ->
+                                                onOpenExternalFile(path)
+                                            }
                                         }
                                     }
-                                } else {
-                                    onOpenReader(item.chapterId)
+                                    else -> {
+                                        onOpenReader(item.chapterId)
+                                    }
                                 }
                             }
                             .padding(horizontal = 20.dp, vertical = 14.dp),
@@ -176,17 +173,30 @@ fun LibraryScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .widthIn(min = 44.dp)
+                                .height(40.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (item.isRead) c.surfaceAlt else c.accentSoft),
+                                .background(
+                                    when {
+                                        !item.isComplete -> c.surfaceAlt
+                                        item.isRead -> c.surfaceAlt
+                                        else -> c.accentSoft
+                                    },
+                                )
+                                .padding(horizontal = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = item.chapterKey.take(4),
-                                color = if (item.isRead) c.textMuted else c.accent,
+                                text = item.chapterKey,
+                                color = when {
+                                    !item.isComplete -> c.warning
+                                    item.isRead -> c.textMuted
+                                    else -> c.accentSoftOn
+                                },
                                 fontFamily = PlusJakartaSans,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
+                                maxLines = 1,
                             )
                         }
                         Spacer(Modifier.width(12.dp))
@@ -201,23 +211,33 @@ fun LibraryScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.height(3.dp))
-                            val meta = if (item.isOmnibus) {
-                                "EPUB · ${item.sizeMb} MB"
-                            } else if (!item.isComplete) {
-                                "Arc ${item.arcNumber} · Yarım %${item.progressPercent} (${item.currentIndex}/${item.totalParagraphs})"
-                            } else if (item.isRead) {
-                                "Arc ${item.arcNumber} · ✓ Okundu"
-                            } else if (item.readPercent > 0) {
-                                "Arc ${item.arcNumber} · %${item.readPercent} okundu"
-                            } else {
-                                "Arc ${item.arcNumber} · Okunmadı"
+                            val srcTag = item.sourceLabel.ifBlank {
+                                if (item.sourceType == "wct") "WCT" else "Syosetu"
+                            }
+                            val meta = when {
+                                item.isOmnibus -> item.subtitle.ifBlank { "EPUB · ${item.sizeMb} MB" }
+                                !item.isComplete -> {
+                                    val err = if (item.errorBadge.isNotBlank()) " · ${item.errorBadge}" else ""
+                                    "Arc ${item.arcNumber} · $srcTag · Yarım %${item.progressPercent} (${item.currentIndex}/${item.totalParagraphs})$err"
+                                }
+                                item.isRead -> "Arc ${item.arcNumber} · $srcTag · ✓ Okundu"
+                                item.readPercent > 0 -> "Arc ${item.arcNumber} · $srcTag · %${item.readPercent} okundu"
+                                else -> "Arc ${item.arcNumber} · $srcTag · Okunmadı"
+                            }
+                            val metaColor = when {
+                                !item.isComplete && item.errorBadge.isNotBlank() -> c.danger
+                                !item.isComplete -> c.warning
+                                item.isComplete && !item.isRead -> c.accent
+                                else -> c.textSub
                             }
                             Text(
                                 text = meta,
-                                color = if (item.isComplete && !item.isRead) c.accent else c.textSub,
+                                color = metaColor,
                                 fontFamily = PlusJakartaSans,
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         IconButton(onClick = { menuItem = item }) {
@@ -236,12 +256,8 @@ fun LibraryScreen(
     }
 
     menuItem?.let { item ->
-        ModalBottomSheet(
-            onDismissRequest = { menuItem = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-        ) {
-            Column(Modifier.padding(bottom = 28.dp)) {
+        EMTModalBottomSheet(onDismissRequest = { menuItem = null }) {
+            Column(Modifier.padding(bottom = 16.dp)) {
                 Text(
                     text = item.title,
                     color = c.text,
@@ -253,21 +269,65 @@ fun LibraryScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 )
                 ThinDivider()
-                SheetActionRow(
-                    icon = Icons.AutoMirrored.Outlined.OpenInNew,
-                    label = "Harici Uygulamada Aç",
-                    onClick = {
-                        menuItem = null
-                        if (item.epubPath.isNotBlank()) {
-                            onOpenExternalFile(item.epubPath)
-                        } else if (!item.isOmnibus) {
-                            vm.exportChapterEpub(item.chapterId, silent = true) { path ->
-                                onOpenExternalFile(path)
+                if (item.isOmnibus) {
+                    SheetActionRow(
+                        icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                        label = "Harici Uygulamada Aç",
+                        onClick = {
+                            menuItem = null
+                            if (item.epubPath.isNotBlank()) onOpenExternalFile(item.epubPath)
+                        },
+                    )
+                    SheetActionRow(
+                        icon = Icons.Outlined.Share,
+                        label = "EPUB Paylaş",
+                        onClick = {
+                            menuItem = null
+                            if (item.epubPath.isNotBlank()) onShareFile(item.epubPath)
+                        },
+                    )
+                    if (item.arcNumber > 0) {
+                        SheetActionRow(
+                            icon = Icons.Outlined.Refresh,
+                            label = "Yeniden Oluştur (Güncelle)",
+                            onClick = {
+                                menuItem = null
+                                vm.buildArcOmnibus(item.sourceType, item.arcNumber)
+                            },
+                        )
+                    }
+                } else if (!item.isComplete) {
+                    SheetActionRow(
+                        icon = Icons.Outlined.PlayArrow,
+                        label = "Çeviriye Devam Et (Formda Seç)",
+                        onClick = {
+                            menuItem = null
+                            onResumeInTranslate(item.sourceType, item.arcNumber, item.chapterKey)
+                        },
+                    )
+                    SheetActionRow(
+                        icon = Icons.AutoMirrored.Outlined.MenuBook,
+                        label = "Yerel Okuyucuda Önizle",
+                        onClick = {
+                            menuItem = null
+                            onOpenReader(item.chapterId)
+                        },
+                    )
+                } else {
+                    SheetActionRow(
+                        icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                        label = "Harici Uygulamada Aç",
+                        onClick = {
+                            menuItem = null
+                            if (item.epubPath.isNotBlank()) {
+                                onOpenExternalFile(item.epubPath)
+                            } else {
+                                vm.exportChapterEpub(item.chapterId, silent = true) { path ->
+                                    onOpenExternalFile(path)
+                                }
                             }
-                        }
-                    },
-                )
-                if (!item.isOmnibus) {
+                        },
+                    )
                     SheetActionRow(
                         icon = Icons.AutoMirrored.Outlined.MenuBook,
                         label = "Yerel Okuyucuda Aç",
@@ -284,44 +344,90 @@ fun LibraryScreen(
                             vm.toggleReadStatus(item.chapterId)
                         },
                     )
-                }
-                SheetActionRow(
-                    icon = Icons.Outlined.Share,
-                    label = "EPUB Paylaş",
-                    onClick = {
-                        menuItem = null
-                        if (item.isOmnibus) {
-                            if (item.epubPath.isNotBlank()) onShareFile(item.epubPath)
-                        } else {
+                    SheetActionRow(
+                        icon = Icons.Outlined.Share,
+                        label = "EPUB Paylaş",
+                        onClick = {
+                            menuItem = null
                             vm.exportChapterEpub(item.chapterId, silent = true) { path -> onShareFile(path) }
-                        }
-                    },
-                )
+                        },
+                    )
+                }
                 SheetActionRow(
                     icon = Icons.Outlined.DeleteOutline,
                     label = if (item.isOmnibus) "Omnibus Dosyasını Sil" else "Bölüm Kaydını Sil",
                     danger = true,
                     onClick = {
                         menuItem = null
-                        if (item.isOmnibus) {
-                            vm.deleteOmnibus(item.epubPath)
-                        } else {
-                            vm.deleteChapter(item.chapterId)
-                        }
+                        deleteConfirmItem = item
                     },
                 )
             }
         }
     }
 
+    deleteConfirmItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmItem = null },
+            containerColor = c.surface,
+            titleContentColor = c.text,
+            textContentColor = c.textSub,
+            title = {
+                Text(
+                    text = if (item.isOmnibus) "Omnibus Silinsin mi?" else "Bölüm Kaydı Silinsin mi?",
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = if (item.isOmnibus) {
+                        "\"${item.title}\" dosyası cihazdan kalıcı olarak silinecek."
+                    } else {
+                        "\"${item.title}\" çeviri kaydı silinecek."
+                    },
+                    fontFamily = PlusJakartaSans,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteConfirmItem = null
+                        if (item.isOmnibus) {
+                            vm.deleteOmnibus(item.epubPath)
+                        } else {
+                            vm.deleteChapter(item.chapterId)
+                        }
+                    },
+                ) {
+                    Text("Sil", color = c.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmItem = null }) {
+                    Text("Vazgeç", color = c.textSub)
+                }
+            },
+        )
+    }
+
     if (showOmnibusSheet) {
         var omniSource by remember { mutableStateOf(vm.selectedSource) }
         var omniArc by remember { mutableIntStateOf(vm.selectedArc) }
-        ModalBottomSheet(
-            onDismissRequest = { showOmnibusSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-        ) {
+        val arcRowState = rememberLazyListState()
+        val arcCounts = vm.omnibusArcCounts[omniSource] ?: emptyMap()
+        val selectedCount = arcCounts[omniArc] ?: 0
+
+        // Auto-scroll horizontal Arc strip so the active Arc (e.g. Arc 10) is immediately visible!
+        LaunchedEffect(omniArc, vm.availableArcs) {
+            val idx = vm.availableArcs.indexOf(omniArc)
+            if (idx >= 0) {
+                arcRowState.scrollToItem((idx - 1).coerceAtLeast(0))
+            }
+        }
+
+        EMTModalBottomSheet(onDismissRequest = { showOmnibusSheet = false }) {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                 Text(
                     text = "Arc Omnibus EPUB Oluştur",
@@ -342,35 +448,43 @@ fun LibraryScreen(
                         CompactPillButton(
                             text = lbl,
                             filled = omniSource == k,
+                            tonal = omniSource == k,
                             onClick = { omniSource = k },
                         )
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                LazyRow(
+                    state = arcRowState,
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    vm.availableArcs.forEach { a ->
+                    items(vm.availableArcs) { a ->
+                        val cnt = arcCounts[a] ?: 0
                         CompactPillButton(
-                            text = "Arc $a",
+                            text = if (cnt > 0) "Arc $a ($cnt)" else "Arc $a",
                             filled = omniArc == a,
+                            tonal = omniArc == a,
                             onClick = { omniArc = a },
                         )
                     }
                 }
                 Spacer(Modifier.height(18.dp))
                 CompactPillButton(
-                    text = "Arc $omniArc Omnibus Oluştur",
+                    text = when {
+                        vm.omnibusBuilding -> "Oluşturuluyor…"
+                        selectedCount > 0 -> "Arc $omniArc Omnibus Oluştur ($selectedCount bölüm)"
+                        else -> "Arc $omniArc için tamamlanmış bölüm yok"
+                    },
+                    enabled = !vm.omnibusBuilding && selectedCount > 0,
                     onClick = {
-                        showOmnibusSheet = false
-                        vm.buildArcOmnibus(omniSource, omniArc)
+                        vm.buildArcOmnibus(omniSource, omniArc) {
+                            showOmnibusSheet = false
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(14.dp))
             }
         }
     }
@@ -378,7 +492,7 @@ fun LibraryScreen(
 
 @Composable
 private fun SheetActionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     danger: Boolean = false,
     onClick: () -> Unit,

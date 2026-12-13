@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -20,19 +21,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,37 +48,63 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.emt.emttranslator.state.EMTViewModel
+import org.emt.emttranslator.state.IntervalOption
+import org.emt.emttranslator.state.MaskedApiKey
 import org.emt.emttranslator.ui.components.CompactPillButton
+import org.emt.emttranslator.ui.components.EMTModalBottomSheet
 import org.emt.emttranslator.ui.components.ThemeDots
 import org.emt.emttranslator.ui.components.ThinDivider
 import org.emt.emttranslator.ui.theme.AllCharacterPalettes
 import org.emt.emttranslator.ui.theme.LocalEMTColors
 import org.emt.emttranslator.ui.theme.PlusJakartaSans
 import org.emt.emttranslator.ui.theme.paletteForId
+import java.text.NumberFormat
+import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     vm: EMTViewModel,
     onBack: () -> Unit,
     onScheduleUpdateCheck: (Int) -> Unit,
     onRequestBatteryOptimization: () -> Unit,
+    onIsBatteryOptimizationExempt: () -> Boolean,
     onOpenUrl: (String) -> Unit,
 ) {
     val c = LocalEMTColors.current
     val st = vm.settings
+    val numFmt = remember { NumberFormat.getIntegerInstance(Locale("tr", "TR")) }
     var showThemeSheet by remember { mutableStateOf(false) }
     var showReaderThemeSheet by remember { mutableStateOf(false) }
     var showIntervalSheet by remember { mutableStateOf(false) }
     var showAddKeySheet by remember { mutableStateOf(false) }
+    var showKeyHelpSheet by remember { mutableStateOf(false) }
+    var showAddModelSheet by remember { mutableStateOf(false) }
+    var deleteKeyConfirm by remember { mutableStateOf<MaskedApiKey?>(null) }
+    var deleteModelConfirm by remember { mutableStateOf<String?>(null) }
     var newKeyText by remember { mutableStateOf("") }
+    var showKeyPlain by remember { mutableStateOf(false) }
+    var newModelText by remember { mutableStateOf("") }
+    var batteryExempt by remember { mutableStateOf(onIsBatteryOptimizationExempt()) }
 
     LaunchedEffect(Unit) {
         vm.loadSettings()
+        batteryExempt = onIsBatteryOptimizationExempt()
     }
+
+    val tfColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = c.text,
+        unfocusedTextColor = c.text,
+        focusedBorderColor = c.accent,
+        unfocusedBorderColor = c.outline,
+        focusedLabelColor = c.accent,
+        unfocusedLabelColor = c.textSub,
+        cursorColor = c.accent,
+    )
 
     Column(
         modifier = Modifier
@@ -81,7 +112,6 @@ fun SettingsScreen(
             .background(c.bg)
             .statusBarsPadding(),
     ) {
-        // Contextual back header (no bottom bar)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -105,7 +135,8 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 40.dp),
+                .navigationBarsPadding()
+                .padding(bottom = 36.dp),
         ) {
             // SECTION: GÖRÜNÜM
             SectionHeader("GÖRÜNÜM")
@@ -156,7 +187,7 @@ fun SettingsScreen(
 
             ThinDivider()
 
-            // SECTION: GEMINI API & MODELLER
+            // SECTION: GEMINI API ANAHTARLARI
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -164,20 +195,34 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = "GEMINI API ANAHTARLARI",
-                    color = c.accent,
-                    fontFamily = PlusJakartaSans,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp,
-                    letterSpacing = 1.sp,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "GEMINI API ANAHTARLARI",
+                        color = c.accent,
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.sp,
+                    )
+                    IconButton(
+                        onClick = { showKeyHelpSheet = true },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                            contentDescription = "API anahtarı nasıl alınır?",
+                            tint = c.textMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
                 CompactPillButton(
                     text = "Anahtar Ekle",
                     icon = Icons.Outlined.Add,
                     filled = false,
                     onClick = {
                         newKeyText = ""
+                        showKeyPlain = false
                         showAddKeySheet = true
                     },
                 )
@@ -205,12 +250,12 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(k.label, color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                 Text(
-                                    text = "Bugün ${k.requests}/${k.dailyLimit} istek · ${k.tokens} token",
+                                    text = "Bugün ${numFmt.format(k.requests)}/${numFmt.format(k.dailyLimit)} istek · ${numFmt.format(k.tokens)} token",
                                     color = c.textSub,
                                     fontSize = 12.sp,
                                 )
                             }
-                            IconButton(onClick = { vm.deleteApiKey(k.index) }) {
+                            IconButton(onClick = { deleteKeyConfirm = k }) {
                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "Sil", tint = c.danger, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -221,8 +266,18 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
                             color = c.accent,
                             trackColor = c.divider,
+                            drawStopIndicator = {},
                         )
                     }
+                }
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                ) {
+                    CompactPillButton(
+                        text = "API Engellerini Sıfırla",
+                        filled = false,
+                        onClick = { vm.reenableApiBlocks() },
+                    )
                 }
             }
 
@@ -238,7 +293,7 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("İstek Hızı (RPM)", color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text("Dakikadaki maksimum API isteği", color = c.textSub, fontSize = 12.sp)
+                    Text("Dakikadaki maksimum API isteği (10–14 önerilir)", color = c.textSub, fontSize = 12.sp)
                 }
                 Row(
                     modifier = Modifier
@@ -271,44 +326,113 @@ fun SettingsScreen(
                 }
             }
 
-            // Models priority
-            SectionHeader("MODEL ÖNCELİK SIRASI")
+            ThinDivider(Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+
+            // SECTION: MODEL ÖNCELİK SIRASI (BUG #6 FIXED: Add + Delete + Reorder + Reset!)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "MODEL ÖNCELİK SIRASI",
+                    color = c.accent,
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        enabled = !vm.progress.isRunning,
+                        onClick = { vm.resetModelsToDefault() },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.RestartAlt,
+                            contentDescription = "Varsayılan modellere dön",
+                            tint = if (vm.progress.isRunning) c.textMuted else c.textSub,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    CompactPillButton(
+                        text = "Model Ekle",
+                        icon = Icons.Outlined.Add,
+                        filled = false,
+                        enabled = !vm.progress.isRunning,
+                        onClick = {
+                            newModelText = ""
+                            showAddModelSheet = true
+                        },
+                    )
+                }
+            }
+            Text(
+                text = "Kota veya hata durumunda otomatik olarak sıradaki yedek modele geçilir.",
+                color = c.textMuted,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+            )
+
             st.models.forEachIndexed { idx, model ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                        .padding(start = 20.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = "${idx + 1}. $model",
-                        color = c.text,
-                        fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
-                        fontSize = 13.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Row {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = model,
+                            color = c.text,
+                            fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                            fontSize = 13.sp,
+                        )
+                        Text(
+                            text = if (idx == 0) "1. · ANA MODEL" else "${idx + 1}. · YEDEK",
+                            color = if (idx == 0) c.accent else c.textMuted,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = { vm.moveModel(idx, -1) },
-                            enabled = idx > 0,
+                            enabled = idx > 0 && !vm.progress.isRunning,
+                            modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
                                 Icons.Outlined.ArrowUpward,
                                 contentDescription = "Yukarı",
-                                tint = if (idx > 0) c.textSub else c.divider,
-                                modifier = Modifier.size(18.dp),
+                                tint = if (idx > 0 && !vm.progress.isRunning) c.textSub else c.divider,
+                                modifier = Modifier.size(17.dp),
                             )
                         }
                         IconButton(
                             onClick = { vm.moveModel(idx, 1) },
-                            enabled = idx < st.models.lastIndex,
+                            enabled = idx < st.models.lastIndex && !vm.progress.isRunning,
+                            modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
                                 Icons.Outlined.ArrowDownward,
                                 contentDescription = "Aşağı",
-                                tint = if (idx < st.models.lastIndex) c.textSub else c.divider,
-                                modifier = Modifier.size(18.dp),
+                                tint = if (idx < st.models.lastIndex && !vm.progress.isRunning) c.textSub else c.divider,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { deleteModelConfirm = model },
+                            enabled = st.models.size > 1 && !vm.progress.isRunning,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.DeleteOutline,
+                                contentDescription = "Modeli sil",
+                                tint = if (st.models.size > 1 && !vm.progress.isRunning) c.danger else c.divider,
+                                modifier = Modifier.size(17.dp),
                             )
                         }
                     }
@@ -317,7 +441,7 @@ fun SettingsScreen(
 
             ThinDivider(Modifier.padding(top = 8.dp))
 
-            // SECTION: YENİ BÖLÜM TAKİBİ (Real Bottom Sheet — honest ▾!)
+            // SECTION: YENİ BÖLÜM TAKİBİ
             SectionHeader("YENİ BÖLÜM TAKİBİ")
 
             Row(
@@ -337,10 +461,21 @@ fun SettingsScreen(
             }
             ThinDivider(Modifier.padding(horizontal = 20.dp))
 
+            Text(
+                text = if (batteryExempt) {
+                    "Pil optimizasyonu: Muaf (Arka plan çeviri ve kontroller kararlı çalışır)"
+                } else {
+                    "Pil optimizasyonu: Etkin — arka plan çeviri için izin verilmesi önerilir"
+                },
+                color = if (batteryExempt) c.success else c.textSub,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 CompactPillButton(
@@ -350,13 +485,16 @@ fun SettingsScreen(
                     onClick = { vm.checkNewChaptersNow() },
                 )
                 CompactPillButton(
-                    text = "Pil İzni",
+                    text = if (batteryExempt) "Pil Muafiyeti ✓" else "Pil İzni Ver",
                     filled = false,
-                    onClick = onRequestBatteryOptimization,
+                    onClick = {
+                        onRequestBatteryOptimization()
+                        batteryExempt = onIsBatteryOptimizationExempt()
+                    },
                 )
             }
 
-            ThinDivider()
+            ThinDivider(Modifier.padding(top = 8.dp))
 
             // SECTION: UYGULAMA
             SectionHeader("UYGULAMA")
@@ -375,21 +513,69 @@ fun SettingsScreen(
                     text = if (vm.checkingAppUpdate) "Kontrol ediliyor…" else "Güncelleme Kontrolü",
                     filled = false,
                     enabled = !vm.checkingAppUpdate,
-                    onClick = {
-                        vm.checkAppUpdateNow { _, url -> onOpenUrl(url) }
-                    },
+                    onClick = { vm.checkAppUpdateNow() },
                 )
             }
         }
     }
 
-    if (showThemeSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showThemeSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    // Delete API key confirmation
+    deleteKeyConfirm?.let { key ->
+        AlertDialog(
+            onDismissRequest = { deleteKeyConfirm = null },
             containerColor = c.surface,
-        ) {
-            Column(Modifier.padding(bottom = 28.dp)) {
+            titleContentColor = c.text,
+            textContentColor = c.textSub,
+            title = { Text("API Anahtarı Silinsin mi?", fontFamily = PlusJakartaSans, fontWeight = FontWeight.Bold) },
+            text = { Text("${key.label} güvenli depodan kaldırılacak.", fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteKeyConfirm = null
+                        vm.deleteApiKey(key.index)
+                    },
+                ) {
+                    Text("Sil", color = c.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteKeyConfirm = null }) {
+                    Text("Vazgeç", color = c.textSub)
+                }
+            },
+        )
+    }
+
+    // Delete model confirmation
+    deleteModelConfirm?.let { model ->
+        AlertDialog(
+            onDismissRequest = { deleteModelConfirm = null },
+            containerColor = c.surface,
+            titleContentColor = c.text,
+            textContentColor = c.textSub,
+            title = { Text("Modeli Kaldır?", fontFamily = PlusJakartaSans, fontWeight = FontWeight.Bold) },
+            text = { Text("\"$model\" öncelik listesinden silinecek.", fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteModelConfirm = null
+                        vm.deleteModel(model)
+                    },
+                ) {
+                    Text("Sil", color = c.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteModelConfirm = null }) {
+                    Text("Vazgeç", color = c.textSub)
+                }
+            },
+        )
+    }
+
+    if (showThemeSheet) {
+        EMTModalBottomSheet(onDismissRequest = { showThemeSheet = false }) {
+            Column(Modifier.padding(bottom = 16.dp)) {
                 Text(
                     text = "Karakter Teması Seç",
                     color = c.text,
@@ -434,12 +620,8 @@ fun SettingsScreen(
     }
 
     if (showReaderThemeSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showReaderThemeSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-        ) {
-            Column(Modifier.padding(bottom = 28.dp)) {
+        EMTModalBottomSheet(onDismissRequest = { showReaderThemeSheet = false }) {
+            Column(Modifier.padding(bottom = 16.dp)) {
                 Text(
                     text = "Okuyucu Teması",
                     color = c.text,
@@ -499,12 +681,8 @@ fun SettingsScreen(
     }
 
     if (showIntervalSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showIntervalSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-        ) {
-            Column(Modifier.padding(bottom = 28.dp)) {
+        EMTModalBottomSheet(onDismissRequest = { showIntervalSheet = false }) {
+            Column(Modifier.padding(bottom = 16.dp)) {
                 Text(
                     text = "Yeni Bölüm Kontrol Aralığı",
                     color = c.text,
@@ -515,11 +693,12 @@ fun SettingsScreen(
                 ThinDivider()
                 val options = st.intervalOptions.ifEmpty {
                     listOf(
-                        org.emt.emttranslator.state.IntervalOption(0, "Kapalı"),
-                        org.emt.emttranslator.state.IntervalOption(1, "Saatlik"),
-                        org.emt.emttranslator.state.IntervalOption(6, "6 Saatte Bir"),
-                        org.emt.emttranslator.state.IntervalOption(12, "12 Saatte Bir"),
-                        org.emt.emttranslator.state.IntervalOption(24, "Günlük"),
+                        IntervalOption(0, "Kapalı"),
+                        IntervalOption(6, "6 Saatte 1"),
+                        IntervalOption(12, "12 Saatte 1"),
+                        IntervalOption(24, "Günde 1"),
+                        IntervalOption(48, "2 Günde 1"),
+                        IntervalOption(168, "Haftada 1"),
                     )
                 }
                 options.forEach { opt ->
@@ -550,11 +729,7 @@ fun SettingsScreen(
     }
 
     if (showAddKeySheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showAddKeySheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-        ) {
+        EMTModalBottomSheet(onDismissRequest = { showAddKeySheet = false }) {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                 Text(
                     text = "Gemini API Anahtarı Ekle",
@@ -564,7 +739,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Anahtarınız Android Keystore ile şifrelenerek saklanır.",
+                    text = "Android Keystore ile şifrelenir. Birden fazla anahtarı virgülle ayırarak yapıştırabilirsiniz.",
                     color = c.textSub,
                     fontSize = 12.sp,
                 )
@@ -574,6 +749,17 @@ fun SettingsScreen(
                     onValueChange = { newKeyText = it },
                     label = { Text("AIza…") },
                     singleLine = true,
+                    colors = tfColors,
+                    visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showKeyPlain = !showKeyPlain }) {
+                            Icon(
+                                imageVector = if (showKeyPlain) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showKeyPlain) "Gizle" else "Göster",
+                                tint = c.textSub,
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(16.dp))
@@ -585,7 +771,80 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showKeyHelpSheet) {
+        EMTModalBottomSheet(onDismissRequest = { showKeyHelpSheet = false }) {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                Text(
+                    text = "Gemini API Anahtarı Nasıl Alınır?",
+                    color = c.text,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "1. Google AI Studio (aistudio.google.com/apikey) adresine Google hesabınızla giriş yapın.\n\n" +
+                        "2. 'Create API Key' butonuna basıp yeni bir anahtar oluşturun.\n\n" +
+                        "3. Kopyaladığınız 'AIza...' ile başlayan anahtarı 'Anahtar Ekle' ekranına yapıştırın.\n\n" +
+                        "İpucu: Birden fazla anahtar eklerseniz kota dolduğunda uygulama otomatik olarak diğer anahtara geçer.",
+                    color = c.textSub,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                CompactPillButton(
+                    text = "Google AI Studio'yu Aç",
+                    filled = true,
+                    tonal = true,
+                    onClick = {
+                        showKeyHelpSheet = false
+                        onOpenUrl("https://aistudio.google.com/apikey")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showAddModelSheet) {
+        EMTModalBottomSheet(onDismissRequest = { showAddModelSheet = false }) {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                Text(
+                    text = "Gemini Modeli Ekle",
+                    color = c.text,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Eklenen model öncelik sırasının sonuna eklenir; oklarla en üste taşıyabilirsiniz.",
+                    color = c.textSub,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                OutlinedTextField(
+                    value = newModelText,
+                    onValueChange = { newModelText = it },
+                    label = { Text("Örn: gemini-2.5-flash") },
+                    singleLine = true,
+                    colors = tfColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(16.dp))
+                CompactPillButton(
+                    text = "Modeli Ekle",
+                    onClick = {
+                        vm.addModel(newModelText)
+                        showAddModelSheet = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
