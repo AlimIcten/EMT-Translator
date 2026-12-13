@@ -105,13 +105,18 @@ class AppSession:
         self._check_open()
         return self.store.clear_user_api_keys()
 
-    def get_glossary(self, path=None):
+    def get_glossary(self, path=None, *, lazy_patterns: bool = False):
         from .glossary import Glossary
         self._check_open()
         path = Path(path or self.get_config().glossary.path).resolve()
         with self._lock:
             if path not in self._glossaries:
-                self._glossaries[path] = Glossary(str(path), user_dir=self.paths[1], log=self.logger)
+                self._glossaries[path] = Glossary(
+                    str(path),
+                    user_dir=self.paths[1],
+                    log=self.logger,
+                    lazy_patterns=lazy_patterns,
+                )
             return self._glossaries[path]
 
     def checkpoint_manager(self, directory=None):

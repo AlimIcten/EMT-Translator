@@ -55,7 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -129,7 +129,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as EMTApplication
-        val bridge = PythonBridge(app.dataRoot, app.seedRoot)
+        val bridge = PythonBridge(app.dataRoot, app.seedRoot) { app.ensurePythonAndSeedsStarted() }
         viewModel = ViewModelProvider(this, EMTViewModel.Factory(bridge, app))[EMTViewModel::class.java]
 
         // Apply cached theme background synchronously BEFORE first frame so zero flash occurs!
@@ -156,7 +156,7 @@ class MainActivity : ComponentActivity() {
             }
             val palette = paletteForId(effectiveThemeId)
             val useDarkBars = overlay is OverlayRoute.GalleryViewer || !palette.isLight
-            SideEffect {
+            LaunchedEffect(effectiveThemeId, useDarkBars) {
                 window.decorView.setBackgroundColor(
                     if (overlay is OverlayRoute.GalleryViewer) android.graphics.Color.BLACK else palette.bg.toArgb()
                 )
@@ -417,10 +417,18 @@ private fun EMTAppShell(
     val c = LocalEMTColors.current
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = MainTab.TRANSLATE.ordinal) { MainTab.entries.size }
-    val activeTab = MainTab.entries[pagerState.currentPage.coerceIn(0, MainTab.entries.lastIndex)]
+    val activeTab by remember {
+        derivedStateOf { MainTab.entries[pagerState.currentPage.coerceIn(0, MainTab.entries.lastIndex)] }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(activeTab, vm.isBootstrapped) {
+        if (vm.isBootstrapped) {
+            vm.ensureTabWarm(activeTab.name)
+        }
+    }
 
     // Replace queued snackbars immediately instead of stacking 5x repeats!
     LaunchedEffect(Unit) {
@@ -521,7 +529,7 @@ private fun EMTAppShell(
 
                 HorizontalPager(
                     state = pagerState,
-                    beyondViewportPageCount = 1,
+                    beyondViewportPageCount = if (vm.isBootstrapped) 1 else 0,
                     userScrollEnabled = overlay == OverlayRoute.None,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) { page ->

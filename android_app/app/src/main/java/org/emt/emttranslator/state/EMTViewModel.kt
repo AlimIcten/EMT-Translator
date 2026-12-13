@@ -41,21 +41,22 @@ class EMTViewModel(
     var readerFontSize by mutableIntStateOf(16)
         private set
 
-    var selectedSource by mutableStateOf("syosetu")
+    private val cachedResume = app.readCachedResume()
+    var selectedSource by mutableStateOf(cachedResume.source)
         private set
-    var selectedArc by mutableIntStateOf(10)
+    var selectedArc by mutableIntStateOf(cachedResume.arc)
         private set
     var availableArcs by mutableStateOf((1..10).toList())
         private set
     var apiKeyCount by mutableIntStateOf(if (app.readCachedHasApiKeys()) 1 else 0)
         private set
-    var resume by mutableStateOf(ResumeInfo())
+    var resume by mutableStateOf(cachedResume)
         private set
     var progress by mutableStateOf(TranslationProgressInfo())
         private set
     var logs by mutableStateOf<List<String>>(emptyList())
         private set
-    var rangeInput by mutableStateOf("")
+    var rangeInput by mutableStateOf(cachedResume.chapterKey)
     var isCancelling by mutableStateOf(false)
         private set
 
@@ -185,6 +186,11 @@ class EMTViewModel(
     private var glossarySearchJob: Job? = null
     private var fgServiceToken: String? = null
     private var lastFgNotifyMs: Long = 0L
+    private var tocLoadedOnce = false
+    private var libraryLoadedOnce = false
+    private var glossaryLoadedOnce = false
+    private var galleryLoadedOnce = false
+    private var prewarmJob: Job? = null
 
     fun showMessage(msg: String) {
         emitToast(msg)
@@ -225,18 +231,72 @@ class EMTViewModel(
             )
             availableArcs = parseIntList(res.optJSONArray("available_arcs"), (1..10).toList())
             tocAvailableArcs = availableArcs
-            res.optJSONObject("resume")?.let { resume = parseResume(it) }
+            res.optJSONObject("resume")?.let {
+                resume = parseResume(it)
+                app.cacheUiPrefs(resume = resume)
+            }
             res.optJSONObject("progress")?.let { progress = parseProgress(it) }
             logs = parseStringList(res.optJSONArray("logs"))
-            if (rangeInput.isBlank()) {
+            if (rangeInput.isBlank() || rangeInput == cachedResume.chapterKey) {
                 rangeInput = resume.chapterKey
             }
             isBootstrapped = true
-            refreshTocList()
-            refreshLibrary()
-            refreshGlossary()
-            // Silent daily GitHub Releases check on startup (uses 24h ETag cache)
+            startStaggeredTabPrewarm()
+        }
+    }
+
+    /**
+     * Pre-warm every tab sequentially with gentle gaps so Python's GIL is never contended
+     * during cold start, while all tabs are already warm in memory when the user swipes!
+     */
+    private fun startStaggeredTabPrewarm() {
+        if (prewarmJob != null) return
+        prewarmJob = viewModelScope.launch {
+            delay(320)
+            if (!libraryLoadedOnce) {
+                libraryLoadedOnce = true
+                refreshLibraryNow()
+            }
+            delay(260)
+            if (!tocLoadedOnce) {
+                tocLoadedOnce = true
+                refreshTocListNow()
+            }
+            delay(260)
+            if (!glossaryLoadedOnce) {
+                glossaryLoadedOnce = true
+                refreshGlossaryNow(append = false)
+            }
+            delay(260)
+            if (!galleryLoadedOnce && galleryItems.isEmpty()) {
+                galleryLoadedOnce = true
+                val res = bridge.getGalleryState(galleryArc, galleryVolume)
+                applyGalleryResponse(res)
+            }
+            delay(2800)
             checkAppUpdateSilent()
+        }
+    }
+
+    fun ensureTabWarm(tabName: String) {
+        if (!isBootstrapped) return
+        when (tabName) {
+            "CHAPTERS" -> if (!tocLoadedOnce) {
+                tocLoadedOnce = true
+                refreshTocList()
+            }
+            "LIBRARY" -> if (!libraryLoadedOnce) {
+                libraryLoadedOnce = true
+                refreshLibrary()
+            }
+            "GLOSSARY" -> if (!glossaryLoadedOnce) {
+                glossaryLoadedOnce = true
+                refreshGlossary()
+            }
+            "GALLERY" -> if (!galleryLoadedOnce && galleryItems.isEmpty()) {
+                galleryLoadedOnce = true
+                loadGallery(galleryArc, galleryVolume, persist = false)
+            }
         }
     }
 
@@ -460,7 +520,10 @@ class EMTViewModel(
         viewModelScope.launch {
             val res = bridge.getResumeSummary(selectedSource)
             if (res.optBoolean("ok", false)) {
-                res.optJSONObject("resume")?.let { resume = parseResume(it) }
+                res.optJSONObject("resume")?.let {
+                    resume = parseResume(it)
+                    app.cacheUiPrefs(resume = resume)
+                }
             }
         }
     }

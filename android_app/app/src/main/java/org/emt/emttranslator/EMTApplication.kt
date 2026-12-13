@@ -1,33 +1,69 @@
 package org.emt.emttranslator
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import org.emt.emttranslator.state.ResumeInfo
 import org.json.JSONObject
 import java.io.File
 
-class EMTApplication : Application() {
+class EMTApplication : Application(), ImageLoaderFactory {
     lateinit var dataRoot: File
         private set
     lateinit var seedRoot: File
         private set
 
+    private val initLock = Any()
+    @Volatile
+    private var runtimeReady = false
+
     override fun onCreate() {
         super.onCreate()
+        // Keep Application.onCreate() ultra-light (< 10 ms): no Python.start() or asset copying on Main Thread!
         dataRoot = File(filesDir, "emt-data").apply { mkdirs() }
         seedRoot = File(cacheDir, "emt-seed").apply { mkdirs() }
-        extractSeedAssetsIfNeeded()
-        if (!Python.isStarted()) {
-            Python.start(AndroidPlatform(this))
+    }
+
+    /** Called lazily on Dispatchers.IO inside PythonBridge.ensureBridge() so first frame never blocks. */
+    fun ensurePythonAndSeedsStarted() {
+        if (runtimeReady) return
+        synchronized(initLock) {
+            if (runtimeReady) return
+            extractSeedAssetsIfNeeded()
+            if (!Python.isStarted()) {
+                Python.start(AndroidPlatform(this))
+            }
+            runtimeReady = true
         }
     }
 
-    /** Synchronously read cached UI preferences (theme, reader theme, hasApiKeys) before first frame. */
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "coil_image_cache"))
+                    .maxSizeBytes(80L * 1024L * 1024L)
+                    .build()
+            }
+            .crossfade(false)
+            .respectCacheHeaders(false)
+            .build()
+    }
+
+    /** Synchronously read cached UI preferences (theme, reader theme, hasApiKeys, resume) before first frame. */
     fun readCachedThemeId(): String {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         val cached = prefs.getString(KEY_UI_THEME, null)
         if (!cached.isNullOrBlank()) return cached
-        // One-time migration fallback for upgrades from v1.4.2/v2.0.x before SharedPreferences existed
         val settingsFile = File(dataRoot, "user_settings.json")
         if (settingsFile.isFile) {
             try {
@@ -51,15 +87,37 @@ class EMTApplication : Application() {
         if (prefs.contains(KEY_HAS_API_KEYS)) {
             return prefs.getBoolean(KEY_HAS_API_KEYS, false)
         }
-        // Check existence of encrypted keystore file without reading secrets
         return File(dataRoot, "gemini_api_key.enc").isFile
     }
 
-    fun cacheUiPrefs(themeId: String? = null, readerThemeId: String? = null, hasApiKeys: Boolean? = null) {
+    fun readCachedResume(): ResumeInfo {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        return ResumeInfo(
+            source = prefs.getString(KEY_RESUME_SOURCE, "syosetu") ?: "syosetu",
+            arc = prefs.getInt(KEY_RESUME_ARC, 10),
+            chapterKey = prefs.getString(KEY_RESUME_CHAPTER, "1") ?: "1",
+            hasHistory = prefs.getBoolean(KEY_RESUME_HAS_HISTORY, false),
+            reason = prefs.getString(KEY_RESUME_REASON, "") ?: "",
+        )
+    }
+
+    fun cacheUiPrefs(
+        themeId: String? = null,
+        readerThemeId: String? = null,
+        hasApiKeys: Boolean? = null,
+        resume: ResumeInfo? = null,
+    ) {
         val editor = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
         if (themeId != null) editor.putString(KEY_UI_THEME, themeId)
         if (readerThemeId != null) editor.putString(KEY_UI_READER_THEME, readerThemeId)
         if (hasApiKeys != null) editor.putBoolean(KEY_HAS_API_KEYS, hasApiKeys)
+        if (resume != null) {
+            editor.putString(KEY_RESUME_SOURCE, resume.source)
+            editor.putInt(KEY_RESUME_ARC, resume.arc)
+            editor.putString(KEY_RESUME_CHAPTER, resume.chapterKey)
+            editor.putBoolean(KEY_RESUME_HAS_HISTORY, resume.hasHistory)
+            editor.putString(KEY_RESUME_REASON, resume.reason)
+        }
         editor.apply()
     }
 
@@ -95,5 +153,10 @@ class EMTApplication : Application() {
         private const val KEY_UI_READER_THEME = "ui_reader_theme"
         private const val KEY_HAS_API_KEYS = "has_api_keys"
         private const val KEY_SEED_VERSION = "seed_version"
+        private const val KEY_RESUME_SOURCE = "resume_source"
+        private const val KEY_RESUME_ARC = "resume_arc"
+        private const val KEY_RESUME_CHAPTER = "resume_chapter"
+        private const val KEY_RESUME_HAS_HISTORY = "resume_has_history"
+        private const val KEY_RESUME_REASON = "resume_reason"
     }
 }

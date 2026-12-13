@@ -11,6 +11,7 @@ import java.io.File
 class PythonBridge(
     private val dataRoot: File,
     private val seedRoot: File,
+    private val ensureRuntime: () -> Unit = {},
 ) {
     @Volatile
     private var bridgeObj: PyObject? = null
@@ -19,6 +20,7 @@ class PythonBridge(
         bridgeObj?.let { return it }
         synchronized(this) {
             bridgeObj?.let { return it }
+            ensureRuntime()
             val py = Python.getInstance()
             val mod = py.getModule("src.android_bridge")
             val inst = mod.callAttr("get_bridge", dataRoot.absolutePath, seedRoot.absolutePath)

@@ -62,6 +62,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import org.emt.emttranslator.state.EMTViewModel
 import org.emt.emttranslator.ui.components.CompactPillButton
 import org.emt.emttranslator.ui.components.EMTModalBottomSheet
@@ -214,11 +216,19 @@ fun GalleryScreen(
                             .fillMaxWidth()
                             .clickable { onOpenFullscreen(idx) },
                     ) {
+                        val context = LocalContext.current
                         val model: Any = item.thumbPath.takeIf { it.isNotBlank() && File(it).isFile }
                             ?.let { File(it) }
                             ?: item.thumbUrl.ifBlank { item.fullUrl }
+                        val thumbRequest = remember(model) {
+                            ImageRequest.Builder(context)
+                                .data(model)
+                                .size(420, 560)
+                                .crossfade(false)
+                                .build()
+                        }
                         SubcomposeAsyncImage(
-                            model = model,
+                            model = thumbRequest,
                             contentDescription = item.caption,
                             contentScale = ContentScale.Fit,
                             loading = {

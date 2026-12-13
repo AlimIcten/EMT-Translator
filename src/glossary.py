@@ -221,8 +221,9 @@ class Glossary:
     MARKER_START = "<<"
     MARKER_END = ">>"
 
-    def __init__(self, glossary_path: str = "glossary.json", *, user_dir=None, log=None):
+    def __init__(self, glossary_path: str = "glossary.json", *, user_dir=None, log=None, lazy_patterns: bool = False):
         self.logger = logger if log is None else log
+        self._lazy_patterns = bool(lazy_patterns)
         self.glossary_path = Path(glossary_path)
         if user_dir is not None:
             self.user_glossary_path = Path(user_dir) / USER_GLOSSARY_FILENAME
@@ -246,6 +247,9 @@ class Glossary:
         self._cjk_keys_sorted: List[str] = []
         self._latin_entries: List[Tuple[str, str, str, Optional[re.Pattern], str]] = []
         self._latin_by_first_word: Dict[str, Union[int, List[int]]] = {}
+        self._pattern_lock = threading.RLock()
+        self._patterns_dirty = True
+        self._matching_cache = None
         self._post_process_re = re.compile(
             re.escape(self.MARKER_START) + r"(.+?)" + re.escape(self.MARKER_END)
         )
@@ -300,11 +304,23 @@ class Glossary:
         if loaded_user:
             self._publish_user_terms(loaded_user)
         else:
-            self._rebuild_patterns()
+            self._user_keys_lower = set()
+            self._patterns_dirty = True
+            self._matching_cache = None
+            if not self._lazy_patterns:
+                self._rebuild_patterns()
             self._user_revision = self._user_signature()
         self.logger.debug(
             f"Sözlük yüklendi: {len(self._jp_to_tr)} terim ({len(self.user_custom_terms)} özel)."
         )
+
+    @property
+    def _matching(self):
+        if self._patterns_dirty or self._matching_cache is None:
+            with self._pattern_lock:
+                if self._patterns_dirty or self._matching_cache is None:
+                    self._rebuild_patterns()
+        return self._matching_cache
 
     def has_term(self, source_term: str) -> bool:
         """Verilen terimin sözlükte (büyük/küçük harf duyarsız) zaten var olup olmadığını döner."""
@@ -312,6 +328,10 @@ class Glossary:
         if not s_clean:
             return True
         self._refresh_user_terms()
+        if self._lazy_patterns and self._matching_cache is None:
+            low = s_clean.lower()
+            return (s_clean in self._jp_to_tr or low in self._base_keys_lower
+                    or low in self._user_keys_lower)
         _, mapping, _, _, base_lower, user_lower, _ = self._matching
         return (s_clean in mapping or s_clean.lower() in base_lower
                 or s_clean.lower() in user_lower)
@@ -364,7 +384,11 @@ class Glossary:
             mapping[key] = (value, 'user')
             lower_to_key[key.lower()] = key
         self.user_custom_terms, self._jp_to_tr = terms, mapping
-        self._rebuild_patterns()
+        self._user_keys_lower = {key.lower() for key in terms}
+        if self._lazy_patterns:
+            self._patterns_dirty = True
+        else:
+            self._rebuild_patterns()
         self._user_revision = self._user_signature()
 
     def _refresh_user_terms(self):
@@ -429,11 +453,12 @@ class Glossary:
             self._cjk_safe_combined_re = None
         # Readers capture one published generation. Rebuilds may run while UI
         # and translation workers read; a new rank must never use an old list.
-        self._matching = (
+        self._matching_cache = (
             self._cjk_combined_re, self._jp_to_tr, latin_list,
             by_word, self._base_keys_lower, self._user_keys_lower,
             self._cjk_safe_combined_re,
         )
+        self._patterns_dirty = False
 
     def _save_user_glossary(self, terms=None) -> bool:
         try:

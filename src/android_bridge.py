@@ -1022,7 +1022,7 @@ class EMTBridge:
         category: str = "",
     ) -> str:
         try:
-            gl = self.session.get_glossary(path=str(self._root / "glossary.json"))
+            gl = self.session.get_glossary(path=str(self._root / "glossary.json"), lazy_patterns=True)
             all_rows = gl.search(query or "", limit=10000)
             custom_count = sum(1 for _, _, cat in all_rows if cat == "Özel")
             base_count = len(all_rows) - custom_count
@@ -1060,7 +1060,7 @@ class EMTBridge:
 
     def upsert_glossary_term(self, src: str, tr: str, category: str = "terms") -> str:
         try:
-            gl = self.session.get_glossary(path=str(self._root / "glossary.json"))
+            gl = self.session.get_glossary(path=str(self._root / "glossary.json"), lazy_patterns=True)
             s, t = str(src or "").strip(), str(tr or "").strip()
             if not s or not t:
                 return _json_err("Kaynak ve Türkçe karşılık boş olamaz.", code="invalid")
@@ -1073,7 +1073,7 @@ class EMTBridge:
 
     def delete_glossary_term(self, src: str) -> str:
         try:
-            gl = self.session.get_glossary(path=str(self._root / "glossary.json"))
+            gl = self.session.get_glossary(path=str(self._root / "glossary.json"), lazy_patterns=True)
             removed = gl.remove_user_term(str(src or "").strip())
             return _json_ok(removed=bool(removed))
         except Exception as exc:
@@ -1081,7 +1081,7 @@ class EMTBridge:
 
     def export_user_glossary_json(self) -> str:
         try:
-            gl = self.session.get_glossary(path=str(self._root / "glossary.json"))
+            gl = self.session.get_glossary(path=str(self._root / "glossary.json"), lazy_patterns=True)
             gl._refresh_user_terms()
             payload = {
                 "schema_version": 1,
@@ -1096,7 +1096,7 @@ class EMTBridge:
 
     def import_user_glossary_json(self, raw_json: str) -> str:
         try:
-            gl = self.session.get_glossary(path=str(self._root / "glossary.json"))
+            gl = self.session.get_glossary(path=str(self._root / "glossary.json"), lazy_patterns=True)
             raw = json.loads(str(raw_json or ""))
             if isinstance(raw, dict) and isinstance(raw.get("terms"), dict):
                 mapping = raw["terms"]

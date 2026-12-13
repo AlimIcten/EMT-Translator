@@ -273,19 +273,29 @@ def reload_character_voices(
     )
 
     combined = CHARACTER_VOICE_PROFILES + user_profiles + bundled_profiles
-    compiled = tuple(
-        (name, tuple(_compile_trigger(t) for t in triggers), note)
-        for name, triggers, note in combined
-    )
 
     with _VOICE_LOCK:
         ALL_CHARACTER_VOICE_PROFILES = combined
-        _COMPILED_VOICE_PROFILES = compiled
+        # Compile trigger regexes lazily on first translation chunk (saves ~150-400ms on mobile startup)
+        _COMPILED_VOICE_PROFILES = ()
         _ACTIVE_USER_VOICES_PATH = resolved_user_path
         return len(ALL_CHARACTER_VOICE_PROFILES)
 
 
 reload_character_voices(None)
+
+
+def _get_compiled_voice_profiles() -> Tuple[Tuple[str, Tuple[re.Pattern, ...], str], ...]:
+    global _COMPILED_VOICE_PROFILES
+    with _VOICE_LOCK:
+        if _COMPILED_VOICE_PROFILES or not ALL_CHARACTER_VOICE_PROFILES:
+            return _COMPILED_VOICE_PROFILES
+        compiled = tuple(
+            (name, tuple(_compile_trigger(t) for t in triggers), note)
+            for name, triggers, note in ALL_CHARACTER_VOICE_PROFILES
+        )
+        _COMPILED_VOICE_PROFILES = compiled
+        return compiled
 
 
 def _trigger_matches(text: str, trigger: str) -> bool:
@@ -296,8 +306,7 @@ def build_character_voice_context(text: str, max_characters: int = 8) -> str:
     """Return concise voice guidelines for the most prominent characters mentioned in the chunk."""
     if not text or not text.strip():
         return ""
-    with _VOICE_LOCK:
-        compiled_profiles = _COMPILED_VOICE_PROFILES
+    compiled_profiles = _get_compiled_voice_profiles()
     scored: List[Tuple[int, int, str]] = []
     for order_idx, (_name, patterns, note) in enumerate(compiled_profiles):
         hits = sum(len(pat.findall(text)) for pat in patterns)
