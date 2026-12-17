@@ -1124,6 +1124,45 @@ class EMTBridge:
         except Exception as exc:
             return _json_err(str(exc))
 
+    def audit_user_glossary(self) -> str:
+        try:
+            from .api_manager import APIKeyManager
+            from .glossary_audit import audit_user_glossary as _run_audit
+
+            gl = self.session.get_glossary(path=str(self._root / "glossary.json"), lazy_patterns=True)
+            cfg = self.session.get_config(reload=True)
+            api_mgr = None
+            if self._all_api_keys(cfg):
+                try:
+                    api_mgr = APIKeyManager.from_config(cfg, directory=self._root, log=self.session.logger)
+                except Exception:
+                    api_mgr = None
+            report = asyncio.run(
+                _run_audit(
+                    gl,
+                    api_mgr=api_mgr,
+                    rate_limiter=self.session.rate_limiter,
+                    post=getattr(self.session, "post_json", None),
+                    log=self.session.logger,
+                )
+            )
+            return _json_ok(**report.to_dict())
+        except Exception as exc:
+            return _json_err(str(exc))
+
+    def apply_glossary_audit(self, actions_json: str) -> str:
+        try:
+            from .glossary_audit import apply_audit_actions
+
+            gl = self.session.get_glossary(path=str(self._root / "glossary.json"), lazy_patterns=True)
+            raw = json.loads(str(actions_json or "[]"))
+            if not isinstance(raw, list):
+                return _json_err("Denetim işlem listesi geçersiz.", code="invalid")
+            res = apply_audit_actions(gl, raw)
+            return _json_ok(**res, custom_count=len(gl.user_custom_terms))
+        except Exception as exc:
+            return _json_err(str(exc))
+
     def get_glossary_sync_status(self) -> str:
         try:
             mgr = self.session.get_glossary_sync_manager()

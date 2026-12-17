@@ -99,6 +99,24 @@ data class GlossaryEntryItem(
     val isCustom: Boolean,
 )
 
+data class GlossaryAuditItem(
+    val key: String,
+    val currentTr: String,
+    val action: String, // "delete" | "fix"
+    val suggestedTr: String,
+    val reason: String,
+    val source: String, // "deterministic" | "ai"
+    val selected: Boolean = true,
+)
+
+data class GlossaryAuditReportState(
+    val totalChecked: Int,
+    val cleanCount: Int,
+    val aiUsed: Boolean,
+    val aiNote: String,
+    val items: List<GlossaryAuditItem>,
+)
+
 data class MaskedApiKey(
     val index: Int,
     val label: String,

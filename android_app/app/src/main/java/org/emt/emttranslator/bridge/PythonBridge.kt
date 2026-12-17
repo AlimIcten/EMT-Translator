@@ -142,6 +142,12 @@ class PythonBridge(
     suspend fun importUserGlossaryJson(rawJson: String): JSONObject =
         callJson("import_user_glossary_json", rawJson)
 
+    suspend fun auditUserGlossary(): JSONObject =
+        callJson("audit_user_glossary")
+
+    suspend fun applyGlossaryAudit(actionsJson: String): JSONObject =
+        callJson("apply_glossary_audit", actionsJson)
+
     suspend fun getGlossarySyncStatus(): JSONObject =
         callJson("get_glossary_sync_status")
 

@@ -22,6 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.outlined.FactCheck
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Sync
@@ -102,6 +106,13 @@ fun GlossaryScreen(
                         onDismissRequest = { showMenu = false },
                         containerColor = c.surface,
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("Özel Terimleri Denetle (AI)", color = c.text, fontFamily = PlusJakartaSans) },
+                            onClick = {
+                                showMenu = false
+                                vm.runGlossaryAudit()
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("Özel Terimleri Dışa Aktar (JSON)", color = c.text, fontFamily = PlusJakartaSans) },
                             onClick = {
@@ -201,8 +212,54 @@ fun GlossaryScreen(
             onSelect = { vm.setGlossaryFilterMode(it) },
         )
 
-        // Category chips when viewing all or base terms
-        if (vm.glossaryFilter != "custom") {
+        // Category chips when viewing all or base terms; Audit action bar when viewing custom terms
+        if (vm.glossaryFilter == "custom" && (vm.glossaryCustomCount > 0 || vm.glossaryAuditing)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "${vm.glossaryCustomCount} özel terim",
+                    color = c.textSub,
+                    fontFamily = PlusJakartaSans,
+                    fontSize = 12.sp,
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.accentSoft)
+                        .clickable(enabled = !vm.glossaryAuditing) { vm.runGlossaryAudit() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (vm.glossaryAuditing) {
+                        CircularProgressIndicator(
+                            color = c.accentSoftOn,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    } else {
+                        Icon(
+                            Icons.Outlined.FactCheck,
+                            contentDescription = null,
+                            tint = c.accentSoftOn,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (vm.glossaryAuditing) "Denetleniyor…" else "Denetle",
+                        color = c.accentSoftOn,
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        } else if (vm.glossaryFilter != "custom") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -397,6 +454,142 @@ fun GlossaryScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    val auditReport = vm.glossaryAuditReport
+    if (auditReport != null) {
+        val deleteCount = auditReport.items.count { it.action == "delete" }
+        val fixCount = auditReport.items.count { it.action == "fix" }
+        val selectedCount = auditReport.items.count { it.selected }
+        EMTModalBottomSheet(onDismissRequest = { vm.dismissGlossaryAudit() }) {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                Text(
+                    text = "Özel Terim Denetimi",
+                    color = c.text,
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "${auditReport.totalChecked} incelendi · $deleteCount sil · $fixCount düzelt · ${auditReport.cleanCount} temiz",
+                    color = c.textSub,
+                    fontFamily = PlusJakartaSans,
+                    fontSize = 12.sp,
+                )
+                if (auditReport.aiNote.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = auditReport.aiNote,
+                        color = c.textMuted,
+                        fontFamily = PlusJakartaSans,
+                        fontSize = 11.sp,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                if (auditReport.items.isEmpty()) {
+                    Text(
+                        text = "Tüm özel terimler temiz görünüyor.",
+                        color = c.text,
+                        fontFamily = PlusJakartaSans,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(auditReport.items, key = { it.key }) { item ->
+                            val isDelete = item.action == "delete"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.surface)
+                                    .border(1.dp, c.divider, RoundedCornerShape(10.dp))
+                                    .clickable { vm.toggleGlossaryAuditItem(item.key) }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Checkbox(
+                                    checked = item.selected,
+                                    onCheckedChange = { vm.toggleGlossaryAuditItem(item.key) },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = if (isDelete) c.danger else c.accent,
+                                        uncheckedColor = c.outline,
+                                    ),
+                                )
+                                Column(modifier = Modifier.weight(1f).padding(top = 4.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = if (isDelete) "SİL" else "DÜZELT",
+                                            color = if (isDelete) c.danger else c.accent,
+                                            fontFamily = PlusJakartaSans,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.sp,
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = item.key,
+                                            color = c.text,
+                                            fontFamily = PlusJakartaSans,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = if (isDelete) {
+                                            item.currentTr
+                                        } else {
+                                            "${item.currentTr}  →  ${item.suggestedTr}"
+                                        },
+                                        color = if (isDelete) c.textMuted else c.text,
+                                        fontFamily = PlusJakartaSans,
+                                        fontSize = 12.sp,
+                                    )
+                                    if (item.reason.isNotBlank()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = item.reason,
+                                            color = c.textMuted,
+                                            fontFamily = PlusJakartaSans,
+                                            fontSize = 11.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TextButton(
+                        onClick = { vm.dismissGlossaryAudit() },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Kapat", color = c.textSub, fontFamily = PlusJakartaSans)
+                    }
+                    if (auditReport.items.isNotEmpty()) {
+                        CompactPillButton(
+                            text = if (vm.glossaryAuditApplying) "Uygulanıyor…" else "Uygula ($selectedCount)",
+                            onClick = { vm.applySelectedGlossaryAudit() },
+                            enabled = selectedCount > 0 && !vm.glossaryAuditApplying,
+                            modifier = Modifier.weight(1.4f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
             }
         }
     }

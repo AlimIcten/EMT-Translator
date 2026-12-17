@@ -43,8 +43,8 @@ android {
         applicationId = "org.emt.emttranslator"
         minSdk = 26
         targetSdk = 35
-        versionCode = 102650103
-        versionName = "2.1.3"
+        versionCode = 102650200
+        versionName = "2.2.0"
 
         ndk {
             abiFilters.clear()

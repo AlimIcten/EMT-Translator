@@ -163,6 +163,12 @@ class EMTViewModel(
         private set
     var glossarySyncing by mutableStateOf(false)
         private set
+    var glossaryAuditing by mutableStateOf(false)
+        private set
+    var glossaryAuditApplying by mutableStateOf(false)
+        private set
+    var glossaryAuditReport by mutableStateOf<GlossaryAuditReportState?>(null)
+        private set
 
     // Settings & Updates
     var settings by mutableStateOf(SettingsState(uiTheme = themeId, uiReaderTheme = readerThemeId))
@@ -1092,6 +1098,94 @@ class EMTViewModel(
                 refreshGlossary()
             } else {
                 emitToast(res.optString("error", "Tarama başarısız"))
+            }
+        }
+    }
+
+    fun runGlossaryAudit() {
+        if (glossaryAuditing) return
+        glossaryAuditing = true
+        viewModelScope.launch {
+            val res = bridge.auditUserGlossary()
+            glossaryAuditing = false
+            if (!res.optBoolean("ok", false)) {
+                emitToast(res.optString("error", "Sözlük denetimi başarısız"))
+                return@launch
+            }
+            val totalChecked = res.optInt("total_checked", 0)
+            if (totalChecked == 0) {
+                emitToast("Denetlenecek özel terim bulunmuyor")
+                return@launch
+            }
+            val arr = res.optJSONArray("items") ?: JSONArray()
+            val list = ArrayList<GlossaryAuditItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list.add(
+                    GlossaryAuditItem(
+                        key = o.optString("key", ""),
+                        currentTr = o.optString("current_tr", ""),
+                        action = o.optString("action", "delete"),
+                        suggestedTr = o.optString("suggested_tr", ""),
+                        reason = o.optString("reason", ""),
+                        source = o.optString("source", "deterministic"),
+                        selected = o.optBoolean("selected", true),
+                    )
+                )
+            }
+            glossaryAuditReport = GlossaryAuditReportState(
+                totalChecked = totalChecked,
+                cleanCount = res.optInt("clean_count", 0),
+                aiUsed = res.optBoolean("ai_used", false),
+                aiNote = res.optString("ai_note", ""),
+                items = list,
+            )
+        }
+    }
+
+    fun toggleGlossaryAuditItem(key: String) {
+        val current = glossaryAuditReport ?: return
+        glossaryAuditReport = current.copy(
+            items = current.items.map { item ->
+                if (item.key == key) item.copy(selected = !item.selected) else item
+            },
+        )
+    }
+
+    fun dismissGlossaryAudit() {
+        glossaryAuditReport = null
+    }
+
+    fun applySelectedGlossaryAudit() {
+        val current = glossaryAuditReport ?: return
+        if (glossaryAuditApplying) return
+        val selected = current.items.filter { it.selected }
+        if (selected.isEmpty()) {
+            dismissGlossaryAudit()
+            return
+        }
+        glossaryAuditApplying = true
+        viewModelScope.launch {
+            val payload = JSONArray()
+            for (it in selected) {
+                val obj = JSONObject()
+                obj.put("key", it.key)
+                obj.put("action", it.action)
+                if (it.action == "fix") {
+                    obj.put("suggested_tr", it.suggestedTr)
+                }
+                payload.put(obj)
+            }
+            val res = bridge.applyGlossaryAudit(payload.toString())
+            glossaryAuditApplying = false
+            if (res.optBoolean("ok", false)) {
+                val deleted = res.optInt("deleted", 0)
+                val updated = res.optInt("updated", 0)
+                glossaryAuditReport = null
+                emitToast("Denetim uygulandı: $deleted silindi, $updated düzeltildi")
+                refreshGlossary()
+            } else {
+                emitToast(res.optString("error", "Denetim uygulanamadı"))
             }
         }
     }
