@@ -246,6 +246,43 @@ class WCTManualOfStyleTests(unittest.TestCase):
             self.assertEqual(restored_count, baseline_count)
             self.assertIsNone(character_voices._ACTIVE_USER_VOICES_PATH)
 
+    def test_compare_skips_templates_preserves_comma_phrases_and_normalizes_apostrophes(self):
+        entries = [
+            MoSEntry(section="Terms", subsection="General", category="terms", jp="<X>家", en="<X> House"),
+            MoSEntry(
+                section="Terms",
+                subsection="Abilities",
+                category="abilities",
+                jp="百人一太刀",
+                en="One Blow, One Hundred Felled",
+            ),
+            MoSEntry(
+                section="Terms",
+                subsection="General",
+                category="terms",
+                jp="竜の血",
+                en="Dragon’s Blood",
+            ),
+        ]
+        glossary = {
+            "characters": {},
+            "locations": {},
+            "abilities": {
+                "百人一太刀": "Tek Darbede Yüz Düşman",
+                "One Blow, One Hundred Felled": "Tek Darbede Yüz Düşman",
+            },
+            "terms": {
+                "竜の血": "Ejderha Kanı",
+                "Dragon's Blood": "Ejderha Kanı",
+            },
+            "honorifics": {},
+        }
+        report = compare_mos_with_glossary(entries, glossary)
+        self.assertEqual(report["matched_both_count"], 2)
+        self.assertEqual(report["bridge_add_en_count"], 0)
+        self.assertEqual(report["bridge_add_jp_count"], 0)
+        self.assertEqual(report["missing_both_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

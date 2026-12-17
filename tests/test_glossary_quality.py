@@ -203,6 +203,58 @@ class GlossaryQualityGuardrailTests(unittest.TestCase):
         self.assertFalse(_validate_final_entry("Crystal", "Kristal Saray", "locations", strict_auto=True))
         self.assertTrue(_validate_final_entry("Crystal Palace", "Kristal Saray", "locations", strict_auto=True))
 
+    def test_validator_blocks_templates_slashes_explanations_and_short_katakana(self):
+        for bad_src, bad_tr in [
+            ("<animal>人", "Yarı İnsan"),
+            ("<X>家", "Hanedanı"),
+            ("レモヌ/レモム", "Lemonu"),
+            ("Humans or the human race", "İnsan Irkı"),
+            ("Blink", "Kısa Mesafe Işınlanma"),
+            ("ペア", "Pear"),
+            ("スク", "Suku"),
+        ]:
+            self.assertFalse(
+                is_valid_glossary_term(bad_src, bad_tr, strict_auto=True),
+                f"Reddedilmeliydi: {bad_src} => {bad_tr}",
+            )
+        # Şablonlar ve slash'lı ham anahtarlar strict_auto=False iken de reddedilmeli
+        self.assertFalse(is_valid_glossary_term("<X>陣営", "Kampı", strict_auto=False))
+        self.assertFalse(is_valid_glossary_term("レモヌ/レモム", "Lemonu", strict_auto=False))
+
+    def test_reconcile_user_glossary_prunes_stale_and_preserves_custom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ufile = Path(tmp) / "user_glossary.json"
+            ufile.write_text(
+                json.dumps(
+                    {
+                        "<X>家": "Hanedanı",
+                        "アル・": "Al",
+                        "カペラ・エメラダ・ルグニ": "Capella Emerada Lugunica",
+                        "Dragon’s Blood": "Ejderha Kanı",
+                        "Feathered Mole": "Kanatlı Ejder",
+                        "Deputy Commander": "Tsubay Komutan Yardımcısı",
+                        "One Blow": "Tek Darbede Yüz Düşman",
+                        "Louis": "Louis",
+                        "CustomOriginalTerm": "Özgün Çeviri",
+                        "Feathered Mole": "Kanatlı Ejder",
+                        "Backstabber": "Benim Özel Çevirim",
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            gl = Glossary(str(GLOSSARY_PATH), user_dir=Path(tmp), lazy_patterns=True)
+            removed = gl.reconcile_user_glossary()
+            self.assertGreaterEqual(removed, 8)
+            # Özgün kullanıcı terimleri ve kullanıcının elle farklı çevirdiği kayıtlar korunur
+            self.assertEqual(gl.user_custom_terms.get("CustomOriginalTerm"), "Özgün Çeviri")
+            self.assertEqual(gl.user_custom_terms.get("Backstabber"), "Benim Özel Çevirim")
+            self.assertNotIn("<X>家", gl.user_custom_terms)
+            self.assertNotIn("アル・", gl.user_custom_terms)
+            self.assertNotIn("Dragon’s Blood", gl.user_custom_terms)
+            self.assertNotIn("Feathered Mole", gl.user_custom_terms)
+            self.assertNotIn("One Blow", gl.user_custom_terms)
+
 
 if __name__ == "__main__":
     unittest.main()

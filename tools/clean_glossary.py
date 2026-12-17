@@ -78,7 +78,7 @@ RELOCATE_ENTRIES: Dict[Tuple[str, str], Tuple[str, str]] = {
     ("abilities", "剣奴孤島"): ("locations", "Gladyatör Adası"),
     ("abilities", "剣狼"): ("terms", "Kılıç Kurdu"),
     ("abilities", "屍剣豪"): ("terms", "Kadavra Kılıç Ustası"),
-    ("abilities", "背剣者"): ("terms", "Kılıç Sırtlayan"),
+    ("abilities", "背剣者"): ("terms", "Sırttan Bıçaklayan"),
     ("terms", "菜月・昴"): ("characters", "Subaru Natsuki"),
     ("terms", "菜月・昂"): ("characters", "Subaru Natsuki"),
     ("terms", "ベアトリーゼ"): ("characters", "Beatrice"),
@@ -146,7 +146,7 @@ COMMON_EN_STOPWORDS: Set[str] = {
     "terminology", "magic", "spirit", "dragon", "curse", "undead", "witch",
     "security guard", "regulus's wife", "liliana's mother", "liliana's father",
     "admirer", "diva", "random attacker", "world timeline", "number 184",
-    "his excellency", "emilia's mother", "lupugana",
+    "his excellency", "emilia's mother",
 }
 
 # Bilinen yanlış/tutarsız çevirilerin kesin kanonik düzeltmeleri: (cat, src) -> tr
@@ -182,7 +182,13 @@ CANONICAL_FIXES: Dict[Tuple[str, str], str] = {
     # Unvan ve kurum düzeltmeleri
     ("terms", "親竜王国"): "Ejderha Dostu Krallık",
     ("terms", "選帝の儀"): "İmparator Seçimi Töreni",
-    ("terms", "灼熱公"): "Kavurucu Dük",
+    ("terms", "灼熱公"): "Kavurucu Leydi",
+    ("terms", "羽土竜"): "Kanatlı Köstebek",
+    ("terms", "魔人"): "Büyücü",
+    ("characters", "ベティ"): "Betty",
+    ("characters", "フィルオーレ・ルグニカ"): "Fillole Lugunica",
+    ("characters", "Capella Emerada Lugnica"): "Capella Emerada Lugunica",
+    ("characters", "Lugnica"): "Lugunica",
     ("terms", "モロー子爵"): "Vikont Moreau",
     ("terms", "Divine Protection"): "İlahi Koruma",
     ("terms", "聖域の盾"): "Sığınağın Kalkanı",
@@ -244,6 +250,13 @@ ALLOWED_TR_SYNONYM_GROUPS: List[Set[str]] = [
     {"ガオラル", "グァラル"},
     {"伝心の加護", "念話の加護"},
     {"プレアデス", "プレイアデス"},
+    {"ピクテット", "ピックタット"},
+    {"コストゥール", "コスツール"},
+    {"インビジブル・プロビデンス", "インビジブル・プロヴィデンス"},
+    {"コル・レオニス", "コル・リオニス"},
+    {"精霊剣", "霊剣"},
+    {"プレアデス戦隊", "プレアデス戦団"},
+    {"賢者候補", "賢人候補"},
 ]
 
 _UNTRANSLATED_TITLE_RE = re.compile(

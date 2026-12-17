@@ -185,6 +185,14 @@ class EMTBridge:
                 pass
 
         if version_changed or copied_any:
+            glossary_dst = self._root / "glossary.json"
+            if glossary_dst.is_file() and (self._root / "user_glossary.json").is_file():
+                try:
+                    from .glossary import Glossary
+                    gl = Glossary(str(glossary_dst), user_dir=self._root, lazy_patterns=True)
+                    gl.reconcile_user_glossary()
+                except Exception:
+                    pass
             try:
                 marker.write_text(__version__, encoding="utf-8")
             except OSError:

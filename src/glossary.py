@@ -29,6 +29,11 @@ _LATIN_KEY_RE = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ÿ0-9 _'’\-\.]+$")
 _PURE_HIRAGANA_RE = re.compile(r"^[\u3040-\u309f\u30fc]+$")
 _CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
 _PURE_KANJI_RE = re.compile(r"^[\u3400-\u4dbf\u4e00-\u9fff]+$")
+_PURE_KATAKANA_RE = re.compile(r"^[\u30a0-\u30ff・ー]+$")
+
+
+def _normalize_apostrophe(text: str) -> str:
+    return text.replace("\u2019", "'").replace("\u2018", "'")
 # Otomatik öğrenmede saf 2-kanjilik sıradan kelimelerin (割り物, 無音, 迷子 vb.)
 # sızmasını engellemek için yalnızca seriye özgü unvan/mekan/silah son eklerine izin ver.
 _SAFE_TWO_KANJI_SUFFIXES = (
@@ -63,6 +68,7 @@ AUTO_STOPWORDS_JP: Set[str] = {
     "幸運", "盟約", "無敵", "謀反", "転移", "非戦闘員", "奈落", "人誑し", "魔女",
     "剣技", "皇太子", "墓所", "老苦", "極彩色", "長っ舌", "共感覚", "美食",
     "ゴールド", "ファング", "オセロ", "スペシャルフォース",
+    "ペア", "スク", "ミルク", "メイド", "リョクチャ", "エルフ",
 }
 
 # Otomatik sözlüğün ASLA eklememesi gereken sıradan İngilizce kelimeler
@@ -113,6 +119,46 @@ AUTO_STOPWORDS_EN: Set[str] = {
     "five", "six", "seven", "eight", "nine", "ten", "first", "second", "third", "last", "next",
     "previous", "chapter", "arc", "volume", "page", "line", "paragraph", "section", "translator",
     "note", "notes", "credit", "credits", "characters", "locations", "abilities", "terms",
+    "blink", "anchor", "pear",
+}
+
+# Eski (v1.3–v2.1.2) otomatik sözlük taramasından sızan bilinen hatalı/riskli (anahtar -> eski_değer) çiftleri.
+# Uzlaştırma (reconcile_user_glossary) yalnızca değer de bu eski hatalı değerle birebir eşleşiyorsa temizler;
+# kullanıcının elle yazdığı farklı çevirilere asla dokunmaz.
+_LEGACY_BAD_AUTO_TERMS: Dict[str, Set[str]] = {
+    "Deputy Commander": {"Tsubay Komutan Yardımcısı"},
+    "副団長": {"Tsubay Komutan Yardımcısı"},
+    "Feathered Mole": {"Kanatlı Ejder"},
+    "Scorching Lady": {"Kavurucu Dük"},
+    "Backstabber": {"Kılıç Sırtlayan"},
+    "ペア": {"Pear"},
+    "ファネルの実": {"Huni Meyvesi"},
+    "Warlock": {"Majin"},
+    "Curse Tool": {"Lanet Eşyaları"},
+    "制天球": {"Seitenkyuu"},
+    "One Blow": {"Tek Darbede Yüz Düşman"},
+    "One Hundred Felled": {"Tek Darbede Yüz Düşman"},
+    "Blink": {"Kısa Mesafe Işınlanma"},
+    "Anchor": {"Çapa"},
+    "スク": {"Suku"},
+    "Royal Guard": {"Kraliyet Muhafızı"},
+    "アルバレスト・イスカール": {"Arbalest Iskar"},
+    "イスカール": {"Iskar"},
+    "ダンドン・イスカール": {"Dandon Iskar"},
+    "災厄の魔眼": {"Felaket Şeytani Gözü"},
+    "吸魔": {"Büyü Emici"},
+    "飛竜": {"Uçan Ejder"},
+    "Oni mask": {"oni maskesi"},
+    "鬼の面": {"oni maskesi"},
+    "Short-distance warp": {"Kısa mesafe sıçraması"},
+    "短距離ワープ": {"Kısa mesafe sıçraması"},
+    "Slums": {"Fakirler Mahallesi"},
+    "貧民街": {"Fakirler Mahallesi"},
+    "Tristitia": {"Melankoli"},
+    "ミルク": {"Süt"},
+    "メイド": {"Hizmetçi"},
+    "リョクチャ": {"Yeşil Çay"},
+    "エルフ": {"Elf"},
 }
 
 
@@ -130,10 +176,11 @@ def is_valid_glossary_term(source_term: str, target_term: str, strict_auto: bool
     if len(s) < 2 or len(t) < 2 or len(t) > 55:
         return False
 
-    # 2. Kesin Noktalama ve Diyalog Yasağı
+    # 2. Kesin Noktalama, Şablon ve Diyalog Yasağı
     forbidden_chars = (
         "。", "、", "！", "？", "!", "?", "…", "――", "——", "『", "』",
         "「", "」", "～", "~", "(", ")", "（", "）", "[", "]", "【", "】",
+        "<", ">", "/",
         ":", ";", "：", "；", "\"", "\n", "\r", "\t",
     )
     if any(c in s for c in forbidden_chars) or any(c in t for c in forbidden_chars):
@@ -160,7 +207,7 @@ def is_valid_glossary_term(source_term: str, target_term: str, strict_auto: bool
             # Sadece "The ..." ile başlayanlarda özel istisna yoksa başındaki The kırpılmalı
             if strict_auto:
                 return False
-        if " and " in low_s:
+        if " and " in low_s or " or " in low_s:
             return False
         if strict_auto:
             # Otomatik modda İngilizce terimin ilk harfi mutlaka büyük olmalı (Proper Noun / Title Case)
@@ -173,9 +220,11 @@ def is_valid_glossary_term(source_term: str, target_term: str, strict_auto: bool
         # Japonca / CJK Kuralları
         if s.startswith(("・", "ー")) or s.endswith("・"):
             return False
-        is_pure_katakana = bool(re.fullmatch(r"[\u30a0-\u30ff・ー]+", s))
+        is_pure_katakana = bool(_PURE_KATAKANA_RE.fullmatch(s))
         max_jp_len = 18 if is_pure_katakana else 12
         if len(s) > max_jp_len:
+            return False
+        if strict_auto and is_pure_katakana and len(s) <= 2:
             return False
         if s in AUTO_STOPWORDS_JP:
             return False
@@ -536,10 +585,16 @@ class Glossary:
         try:
             with self._user_lock():
                 staged = self._read_user_terms()
-                known = self._base_keys_lower | {k.lower() for k in staged} if strict_auto else set()
+                known = (
+                    {_normalize_apostrophe(k).lower() for k in self._base_keys_lower}
+                    | {_normalize_apostrophe(k).lower() for k in staged}
+                    if strict_auto
+                    else set()
+                )
                 accepted = {}
                 for source_term, target_term in pairs:
-                    source_term, target_term = source_term.strip(), target_term.strip()
+                    source_term = _normalize_apostrophe(source_term.strip())
+                    target_term = target_term.strip()
                     if strict_auto and (not source_term or source_term.lower() in known):
                         continue
                     if not is_valid_glossary_term(source_term, target_term, strict_auto=strict_auto):
@@ -577,6 +632,74 @@ class Glossary:
         except (OSError, GlossaryError, ConfigValidationError) as exc:
             self.logger.error('Kullanıcı sözlüğü silinemedi: %s', exc)
             return False
+
+    def reconcile_user_glossary(self) -> int:
+        """Ana sözlüğe alınmış, geçersizleşmiş veya eski oto-sync hatası olan kayıtları güvenle ayıklar.
+
+        Kullanıcının elle yazdığı özgün ve geçerli terimlere dokunmaz; silinen kayıt sayısını döner.
+        """
+        try:
+            with self._user_lock():
+                staged = self._read_user_terms()
+                if not staged:
+                    return 0
+
+                base_norm_lower: Dict[str, str] = {}
+                base_katakana_by_tr: Dict[str, List[str]] = {}
+                for base_k, (base_tr, _cat) in self._base_jp_to_tr.items():
+                    nk = _normalize_apostrophe(base_k).lower()
+                    base_norm_lower[nk] = base_tr
+                    if _PURE_KATAKANA_RE.fullmatch(base_k):
+                        base_katakana_by_tr.setdefault(base_tr.lower(), []).append(base_k)
+
+                kept: Dict[str, str] = {}
+                removed = 0
+                for raw_k, raw_v in staged.items():
+                    k = str(raw_k).strip()
+                    v = str(raw_v).strip()
+                    norm_k = _normalize_apostrophe(k)
+
+                    # 1. Geçersiz / şablon / kırpık / birleşik anahtar
+                    if not is_valid_glossary_term(norm_k, v, strict_auto=False):
+                        removed += 1
+                        continue
+
+                    # 2. Eski 12-karakter katakana kırpılmasından kalan parça (tam hâli ana sözlükte aynı TR ile var)
+                    if _PURE_KATAKANA_RE.fullmatch(norm_k):
+                        full_cands = base_katakana_by_tr.get(v.lower(), ())
+                        if any(len(fk) > len(norm_k) and norm_k in fk for fk in full_cands):
+                            removed += 1
+                            continue
+
+                    # 3. Ana sözlükte birebir aynı (veya apostrof-normalize) karşılıkla zaten mevcut
+                    base_tr = base_norm_lower.get(norm_k.lower())
+                    if base_tr is not None and base_tr.strip().lower() == v.lower():
+                        removed += 1
+                        continue
+
+                    # 4. Eski v1.3-v2.1.2 otomatik taramasının bilinen tam (anahtar, hatalı_değer) eşleşmesi
+                    if v in _LEGACY_BAD_AUTO_TERMS.get(norm_k, ()):
+                        removed += 1
+                        continue
+
+                    # Kıvrık kesme işareti düzeltilerek sakla
+                    if norm_k != k:
+                        if norm_k in kept:
+                            removed += 1
+                            continue
+                        kept[norm_k] = v
+                    else:
+                        kept[k] = v
+
+                if removed == 0 and kept == staged:
+                    return 0
+                if not self._save_user_glossary(kept):
+                    return 0
+                self._publish_user_terms(kept)
+                return removed
+        except (OSError, GlossaryError, ConfigValidationError) as exc:
+            self.logger.error("Kullanıcı sözlüğü uzlaştırılamadı: %s", exc)
+            return 0
 
     def get_stats(self) -> GlossaryStats:
         self._refresh_user_terms()

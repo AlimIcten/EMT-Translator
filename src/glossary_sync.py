@@ -42,6 +42,7 @@ from .wct_mos import (
     fetch_wct_mos_html,
     parse_wct_character_index,
     parse_wct_mos_html,
+    split_mos_variants,
 )
 
 DEFAULT_SYNC_INTERVAL_SECONDS = 7 * 24 * 3600
@@ -801,10 +802,12 @@ class GlossarySyncManager:
             next_id += 1
 
         for missing in mos_missing:
-            jp_k = str(missing.get("jp") or "").strip()
-            en_k = str(missing.get("en") or "").strip()
-            valid_jp = jp_k if (jp_k and _is_candidate_precheck_ok(jp_k)) else ""
-            valid_en = en_k if (en_k and _is_candidate_precheck_ok(en_k)) else ""
+            raw_jp = str(missing.get("jp") or "").strip()
+            raw_en = str(missing.get("en") or "").strip()
+            jp_variants = [v for v in split_mos_variants(raw_jp) if _is_candidate_precheck_ok(v)]
+            en_variants = [v for v in split_mos_variants(raw_en) if _is_candidate_precheck_ok(v)]
+            valid_jp = jp_variants[0] if jp_variants else ""
+            valid_en = en_variants[0] if en_variants else ""
             if not valid_jp and not valid_en:
                 continue
             ai_items.append({

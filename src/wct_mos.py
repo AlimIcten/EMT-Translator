@@ -313,19 +313,40 @@ def _map_category(section: str, subsection: str) -> str:
     return "terms"
 
 
-def _split_variants(text: str) -> List[str]:
-    """Split comma/slash separated glossary variants while keeping parenthetical notes intact."""
+def _normalize_apostrophe(text: str) -> str:
+    return text.replace("\u2019", "'").replace("\u2018", "'")
+
+
+def _split_variants(text: str, known_keys_lower: Optional[Dict[str, object]] = None) -> List[str]:
+    """Split comma/slash separated glossary variants while keeping parenthetical notes & known phrases intact."""
     if not text:
         return []
-    # Strip trailing parenthetical explanations like "(lit. ...)"
-    cleaned = re.sub(r"\s*\([^)]*\)\s*", " ", text).strip()
+    # Strip trailing parenthetical explanations like "(lit. ...)" and normalize curly apostrophes
+    cleaned = _normalize_apostrophe(re.sub(r"\s*\([^)]*\)\s*", " ", text).strip())
+    if not cleaned:
+        return []
+    whole = cleaned.strip(" \"'“”‘’『』「」[]")
+    # Preserve whole phrase (e.g. "One Blow, One Hundred Felled") if it already exists verbatim
+    if whole and known_keys_lower is not None and whole.lower() in known_keys_lower:
+        if "<" not in whole and ">" not in whole:
+            return [whole]
     parts = re.split(r"[,、/]|(?:\s+or\s+)", cleaned)
     out = []
     for part in parts:
         p = part.strip(" \"'“”‘’『』「」[]")
-        if p and len(p) >= 2 and p.lower() not in ("n/a", "none", "tbd", "-"):
-            out.append(p)
+        if not p or len(p) < 2:
+            continue
+        if "<" in p or ">" in p:
+            continue
+        if p.lower() in ("n/a", "none", "tbd", "-"):
+            continue
+        if len(p.split()) > 5:
+            continue
+        out.append(p)
     return list(dict.fromkeys(out))
+
+
+split_mos_variants = _split_variants
 
 
 def parse_wct_mos_html(raw_html: str) -> List[MoSEntry]:
@@ -434,8 +455,10 @@ def _index_glossary(glossary: Dict[str, Dict[str, str]]) -> Tuple[Dict[str, Tupl
         if not isinstance(bucket, dict):
             continue
         for k, v in bucket.items():
+            norm_k = _normalize_apostrophe(k)
             exact[k] = (cat, k, str(v))
-            lower[k.lower()] = (cat, k, str(v))
+            exact[norm_k] = (cat, k, str(v))
+            lower[norm_k.lower()] = (cat, k, str(v))
     return exact, lower
 
 
@@ -450,8 +473,10 @@ def compare_mos_with_glossary(entries: List[MoSEntry], glossary: Dict[str, Dict[
     missing_both = []
 
     for entry in entries:
-        jp_variants = _split_variants(entry.jp) if _JP_CHAR_RE.search(entry.jp) else []
-        en_variants = _split_variants(entry.en)
+        jp_variants = _split_variants(entry.jp, exact_map) if _JP_CHAR_RE.search(entry.jp) else []
+        en_variants = _split_variants(entry.en, lower_map)
+        if not jp_variants and not en_variants:
+            continue
 
         jp_hits = [exact_map[v] for v in jp_variants if v in exact_map]
         en_hits = [lower_map[v.lower()] for v in en_variants if v.lower() in lower_map]
@@ -521,4 +546,5 @@ __all__ = [
     "compare_mos_with_glossary",
     "build_character_voices_payload",
     "export_character_voices_json",
+    "split_mos_variants",
 ]
