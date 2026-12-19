@@ -134,8 +134,19 @@ def parse_numbered_response(text, expected_count, *, expected_indices=None):
         parsed.pop(index, None)
 
     if valid_indices:
-        # Gerçek indekslerden hiçbiri eşleşmediyse modelin [1..K] yeniden numaralamasını veya
-        # tek bekleyen satır için numarasız dönüşünü güvenle bekleyen indekslere eşle.
+        expected_set = set(valid_indices)
+        sequential_keys = set(range(1, len(valid_indices) + 1))
+        # Model kısmi yeniden denemede çıktıyı 1..K olarak yeniden numaraladıysa
+        # (ör. valid_indices=[2, 5] iken parsed={1: ..., 2: ...}), çakışan indeks
+        # olsa bile 1..K -> valid_indices eşlemesini güvenle uygula.
+        if (
+            numbered
+            and len(parsed) == len(valid_indices)
+            and set(parsed.keys()) == sequential_keys
+            and sequential_keys != expected_set
+        ):
+            return {target_idx: parsed[pos] for pos, target_idx in enumerate(valid_indices, start=1)}
+
         matched_expected = {i for i in valid_indices if i in parsed}
         if not matched_expected:
             if len(valid_indices) == 1:
@@ -144,9 +155,14 @@ def parse_numbered_response(text, expected_count, *, expected_indices=None):
                     return {only_idx: text.strip()}
                 if 1 in parsed and len(parsed) == 1:
                     return {only_idx: parsed[1]}
-            elif numbered and len(parsed) == len(valid_indices) and set(parsed.keys()) == set(range(1, len(valid_indices) + 1)):
-                return {target_idx: parsed[pos] for pos, target_idx in enumerate(valid_indices, start=1)}
-        return parsed
+            return {}
+
+        # Eksik 1-tabanlı yeniden numaralama (ör. valid_indices=[2, 3, 5] iken parsed={1: a, 2: b}):
+        # 1 beklenmediği halde gelmişse indeksler kaymıştır; yanlış eşleme yapmamak için reddet.
+        if 1 in parsed and 1 not in expected_set and (set(parsed.keys()) - expected_set):
+            return {}
+
+        return {i: parsed[i] for i in valid_indices if i in parsed}
 
     if not numbered and expected_count == 1 and text.strip():
         parsed[1] = text.strip()

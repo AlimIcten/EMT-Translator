@@ -47,8 +47,8 @@ async def fetch_latest_catalogs(config, cancel_event=None, *, services=None):
     """Discover each publication Arc from its own source, independent of reading."""
     import re
     from urllib.parse import urljoin, urlsplit
-    from bs4 import BeautifulSoup
     from .scraper import WCTScraper, SyosetuScraper
+    from bs4 import BeautifulSoup
     manager = services.get_toc_manager() if services is not None else TOCManager(get_platform_paths()[1])
     log = services.logger if services is not None else get_logger()
     options = dict(delay_between_requests=0.5, max_retries=2, cancel_event=cancel_event, log=log)
@@ -68,8 +68,14 @@ async def fetch_latest_catalogs(config, cancel_event=None, *, services=None):
                             arcs.add(int(match.group(1)))
                     if not arcs:
                         raise ValueError('WCT yayın Arc bağlantısı bulunamadı.')
-                    arc = max(arcs)
-                    chapters = await scraper.fetch_arc_toc_with_titles(arc)
+                    arc = 0
+                    chapters = []
+                    for candidate_arc in sorted(arcs, reverse=True):
+                        candidate_chapters = await scraper.fetch_arc_toc_with_titles(candidate_arc)
+                        if candidate_chapters:
+                            arc = candidate_arc
+                            chapters = candidate_chapters
+                            break
             else:
                 async with SyosetuScraper(**options) as scraper:
                     all_chapters = await scraper.get_chapter_list()

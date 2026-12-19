@@ -1,6 +1,7 @@
 package org.emt.emttranslator
 
 import android.app.Application
+import android.os.Build
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -10,6 +11,12 @@ import com.chaquo.python.android.AndroidPlatform
 import org.emt.emttranslator.state.ResumeInfo
 import org.json.JSONObject
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 class EMTApplication : Application(), ImageLoaderFactory {
     lateinit var dataRoot: File
@@ -26,6 +33,38 @@ class EMTApplication : Application(), ImageLoaderFactory {
         // Keep Application.onCreate() ultra-light (< 10 ms): no Python.start() or asset copying on Main Thread!
         dataRoot = File(filesDir, "emt-data").apply { mkdirs() }
         seedRoot = File(cacheDir, "emt-seed").apply { mkdirs() }
+        installCrashHandler()
+    }
+
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val logsDir = File(dataRoot, "logs").apply { mkdirs() }
+                val crashFile = File(logsDir, "crash_last.txt")
+                val tmp = File(logsDir, ".crash_last.tmp")
+                val sw = StringWriter()
+                throwable.printStackTrace(PrintWriter(sw))
+                val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val report = buildString {
+                    appendLine("Timestamp (UTC): ${fmt.format(Date())}")
+                    appendLine("App Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                    appendLine("Android: SDK ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
+                    appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+                    appendLine("ABIs: ${Build.SUPPORTED_ABIS.joinToString(", ")}")
+                    appendLine("Thread: ${thread.name}")
+                    appendLine()
+                    append(sw.toString())
+                }
+                tmp.writeText(report, Charsets.UTF_8)
+                tmp.renameTo(crashFile)
+            } catch (_: Throwable) {
+            } finally {
+                previous?.uncaughtException(thread, throwable)
+            }
+        }
     }
 
     /** Called lazily on Dispatchers.IO inside PythonBridge.ensureBridge() so first frame never blocks. */

@@ -8,7 +8,6 @@ import unittest
 from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
-from android_native.p4a_hook import ANDROID, SERVICE, UPDATE_SERVICE, after_apk_build, configure_manifest
 from src.exceptions import TranslationCancelledError
 from src.translation_foreground import TranslationForegroundGuard
 
@@ -99,81 +98,26 @@ class ForegroundGuardTests(unittest.TestCase):
 
 
 class ForegroundManifestTests(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
-        self.manifest = self.root / 'AndroidManifest.xml'
-        self.text = ('<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
-                     '<uses-permission android:name="android.permission.INTERNET"/>'
-                     '<application><activity android:name="fixture.Activity"/>'
-                     '<service android:name="' + SERVICE + '"/>'
-                     '<service android:name="fixture.Checker" android:process=":checker"/>'
-                     '</application></manifest>')
-        self.manifest.write_text(self.text)
+    def test_compose_manifest_declares_foreground_and_job_services_safely(self):
+        manifest = Path(__file__).resolve().parents[1] / "android_app/app/src/main/AndroidManifest.xml"
+        root = ET.parse(manifest).getroot()
+        ns = "{http://schemas.android.com/apk/res/android}"
+        services = {s.get(ns + "name"): s for s in root.findall("./application/service")}
+        fg = services.get("org.emt.background.TranslationForegroundService")
+        self.assertIsNotNone(fg)
+        self.assertEqual(fg.get(ns + "exported"), "false")
+        self.assertEqual(fg.get(ns + "foregroundServiceType"), "dataSync")
+        job = services.get("org.emt.background.UpdateCheckJobService")
+        self.assertIsNotNone(job)
+        self.assertEqual(job.get(ns + "exported"), "false")
+        self.assertEqual(job.get(ns + "permission"), "android.permission.BIND_JOB_SERVICE")
 
-    def test_service_shares_the_application_process_and_keeps_other_components(self):
-        configure_manifest(self.manifest)
-        first = self.manifest.read_bytes()
-        configure_manifest(self.manifest)
-        self.assertEqual(self.manifest.read_bytes(), first)
-        root = ET.parse(self.manifest)
-        services = root.findall('./application/service')
-        self.assertEqual(services[0].attrib, {ANDROID + 'name': SERVICE,
-            ANDROID + 'exported': 'false', ANDROID + 'foregroundServiceType': 'dataSync',
-            ANDROID + 'stopWithTask': 'true'})
-        self.assertEqual(services[1].get(ANDROID + 'process'), ':checker')
-        self.assertEqual(services[2].attrib, {ANDROID + 'name': UPDATE_SERVICE,
-            ANDROID + 'exported': 'true', ANDROID + 'permission': 'android.permission.BIND_JOB_SERVICE',
-            ANDROID + 'process': ':update_checker'})
-        self.assertEqual(len(root.findall('./application/activity')), 1)
-        self.assertEqual(len(root.findall('./uses-permission')), 1)
+        app = root.find("./application")
+        self.assertEqual(app.get(ns + "allowBackup"), "false")
+        self.assertEqual(app.get(ns + "usesCleartextTraffic"), "false")
+        self.assertEqual(app.get(ns + "dataExtractionRules"), "@xml/data_extraction_rules")
 
-    def test_missing_duplicate_and_separate_process_are_rejected_without_writing(self):
-        for text in (self.text.replace(SERVICE, 'fixture.Other'),
-                     self.text.replace('<service android:name="' + SERVICE + '"/>',
-                                       ('<service android:name="' + SERVICE + '"/>') * 2),
-                     self.text.replace(SERVICE + '"/', SERVICE + '" android:process=":other"/')):
-            self.manifest.write_text(text)
-            with self.assertRaises(ValueError): configure_manifest(self.manifest)
-            self.assertEqual(self.manifest.read_text(), text)
-
-    def test_hook_changes_both_generated_manifests(self):
-        nested = self.root / 'src/main/AndroidManifest.xml'
-        nested.parent.mkdir(parents=True)
-        nested.write_text(self.text)
-        after_apk_build(SimpleNamespace(_dist=SimpleNamespace(dist_dir=self.root)))
-        self.assertEqual(self.manifest.read_bytes(), nested.read_bytes())
-
-    def test_backups_preserve_user_data_and_exclude_runtime_logs_and_partial_migration(self):
-        nested = self.root / 'src/main/AndroidManifest.xml'
-        nested.parent.mkdir(parents=True)
-        nested.write_text(self.text)
-        after_apk_build(SimpleNamespace(_dist=SimpleNamespace(dist_dir=self.root)))
-        application = ET.parse(nested).find('./application')
-        for attribute, resource in [('fullBackupContent', 'emt_backup_rules'),
-                                    ('dataExtractionRules', 'emt_data_extraction_rules')]:
-            self.assertEqual(application.get(ANDROID + attribute), '@xml/' + resource)
-        resources = self.root / 'src/main/res/xml'
-        legacy = ET.parse(resources / 'emt_backup_rules.xml').getroot()
-        modern = ET.parse(resources / 'emt_data_extraction_rules.xml').getroot()
-        self.assertEqual(legacy.tag, 'full-backup-content')
-        self.assertEqual(modern.tag, 'data-extraction-rules')
-        for policy in (legacy, modern.find('cloud-backup'), modern.find('device-transfer')):
-            includes = [rule.attrib for rule in policy.findall('include')]
-            excludes = [rule.attrib for rule in policy.findall('exclude')]
-            for path in ('emt-data/checkpoints/arc7_chapter75B.json',
-                         'emt-data/checkpoints/arc7_chapter75B.backup.json',
-                         'emt-data/output/fixture.epub', 'emt-data/user_settings.json',
-                         'emt-data/user_glossary.json',
-                         'emt-data/.api-budget.json', 'emt-data/.storage-v1.json'):
-                self.assertTrue(any(rule['domain'] == 'file' and path.startswith(rule['path'])
-                                    for rule in includes), path)
-                self.assertFalse(any(rule['domain'] == 'file' and path.startswith(rule['path'])
-                                     for rule in excludes), path)
-            for path in ('app/_python_bundle/stdlib.zip', '.emt-data.pending/user_settings.json'):
-                self.assertFalse(any(rule['domain'] == 'file' and path.startswith(rule['path'])
-                                     for rule in includes), path)
-            self.assertIn({'domain': 'file', 'path': 'emt-data/logs/'}, excludes)
-            self.assertIn({'domain': 'file', 'path': 'emt-data/gemini_api_key.enc'}, excludes)
-            self.assertIn({'domain': 'file', 'path': 'emt-data/.settings-transaction.json'}, excludes)
+        rules = Path(__file__).resolve().parents[1] / "android_app/app/src/main/res/xml/data_extraction_rules.xml"
+        rules_text = rules.read_text(encoding="utf-8")
+        self.assertIn("emt-data/gemini_api_key.enc", rules_text)
+        self.assertIn("emt-data/logs/", rules_text)

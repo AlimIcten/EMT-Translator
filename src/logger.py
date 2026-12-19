@@ -42,6 +42,18 @@ def redact_sensitive_text(message: str) -> str:
         message,
         flags=re.I,
     )
+    message = re.sub(
+        r"(Authorization\s*:\s*Bearer\s+)[^\s,;'\"]+",
+        r"\1<redacted>",
+        message,
+        flags=re.I,
+    )
+    message = re.sub(
+        r"(GEMINI_API_KEYS?\s*=\s*)[^\s]+",
+        r"\1<redacted>",
+        message,
+        flags=re.I,
+    )
     message = re.sub(r"(AIza[0-9A-Za-z_-]{20,})", "<redacted-api-key>", message)
     return message
 

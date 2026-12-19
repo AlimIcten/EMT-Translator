@@ -9,6 +9,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -77,6 +78,7 @@ class TOCManager:
             _, internal_dir, _, _, _ = get_platform_paths()
             cache_dir = internal_dir
         self.cache_path = Path(cache_dir) / TITLES_CACHE_FILENAME
+        self._lock = threading.RLock()
         self._legacy_data = None
         self._identity_error = None
         self._disk_signature = None
@@ -152,19 +154,20 @@ class TOCManager:
             return None
 
     def _reload_if_changed(self):
-        signature = self._signature()
-        if signature != self._disk_signature:
-            if signature is None:
-                self.data['wct'] = {}; self.data['syosetu'] = {}; self.data['catalogs'] = {}
-                self._disk_signature = None
-                self._legacy_data = None
-                self._identity_error = None
-            else:
-                self._load()
+        with self._lock:
+            signature = self._signature()
+            if signature != self._disk_signature:
+                if signature is None:
+                    self.data['wct'] = {}; self.data['syosetu'] = {}; self.data['catalogs'] = {}
+                    self._disk_signature = None
+                    self._legacy_data = None
+                    self._identity_error = None
+                else:
+                    self._load()
 
     def save(self):
         try:
-            with _settings_write_lock(self.cache_path):
+            with self._lock, _settings_write_lock(self.cache_path):
                 if self._signature() != self._disk_signature:
                     raise OSError('Fihrist başka bir işlemde güncellendi; güncel önbelleği yükleyip yeniden deneyin')
                 return self._save_locked()
@@ -238,29 +241,31 @@ class TOCManager:
         return sorted(arcs)
 
     def get_cached_entries(self, source: str, arc_number: int) -> List[TOCEntry]:
-        self._reload_if_changed()
-        self._ensure_identity()
-        src_key = self._source_key(source)
-        arc_map = self.data.get(src_key, {}).get(str(arc_number), {})
-        active_keys = self.get_catalog_keys(src_key, arc_number)
-        entries: List[TOCEntry] = []
-        for ch_key, info in arc_map.items():
-            if active_keys is not None and ch_key not in active_keys:
-                continue
-            entries.append(
-                TOCEntry(
-                    arc_number=arc_number,
-                    chapter_key=ch_key,
-                    original_title=info.get("orig", ""),
-                    translated_title=info.get("tr", ""),
-                    source_type=src_key,
-                    url=info.get("url", ""),
-                    update_date=info.get("date", ""),
-                    is_interlude=bool(ChapterKey.parse(ch_key).suffix) or ch_key == '0',
+        with self._lock:
+            self._reload_if_changed()
+            self._ensure_identity()
+            src_key = self._source_key(source)
+            arc_map = self.data.get(src_key, {}).get(str(arc_number), {})
+            active_keys = self.get_catalog_keys(src_key, arc_number)
+            active_set = set(active_keys) if active_keys is not None else None
+            entries: List[TOCEntry] = []
+            for ch_key, info in arc_map.items():
+                if active_set is not None and ch_key not in active_set:
+                    continue
+                entries.append(
+                    TOCEntry(
+                        arc_number=arc_number,
+                        chapter_key=ch_key,
+                        original_title=info.get("orig", ""),
+                        translated_title=info.get("tr", ""),
+                        source_type=src_key,
+                        url=info.get("url", ""),
+                        update_date=info.get("date", ""),
+                        is_interlude=bool(ChapterKey.parse(ch_key).suffix) or ch_key == '0',
+                    )
                 )
-            )
-        entries.sort(key=lambda x: chapter_sort_key(x.chapter_key))
-        return entries
+            entries.sort(key=lambda x: chapter_sort_key(x.chapter_key))
+            return entries
 
     def get_catalog_keys(self, source: str, arc_number: int) -> Optional[List[str]]:
         """None means partial/unverified cache; a list is a complete snapshot."""
@@ -525,7 +530,9 @@ class TOCManager:
                     raise
                 except APIPairUnavailableError as exc:
                     last_error = exc
-                    await interruptible_sleep(0.25, cancel_event)
+                    attempt += 1
+                    if attempt < max_attempts:
+                        await interruptible_sleep(0.25, cancel_event)
                     continue
                 except RateLimitError as exc:
                     last_error = exc

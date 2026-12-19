@@ -591,12 +591,21 @@ class CheckpointManager:
             lanes = ('', '~exact')
             sources = ('', f'~{source}') if source else ('', '~wct', '~syosetu')
             recovered = []
+            seen_recovered_ids = set()
             for base in bases:
+                candidates = []
                 for lane in lanes:
                     for suffix in sources:
-                        state = self._load_locked(base + lane + suffix)
-                        if state is not None and state.chapter_key == key and (source is None or state.source_type == source):
-                            recovered.append(state)
+                        candidates.append(base + lane + suffix)
+                        if lane and suffix:
+                            candidates.append(base + suffix + lane)
+                for candidate_id in dict.fromkeys(candidates):
+                    if candidate_id in seen_recovered_ids:
+                        continue
+                    state = self._load_locked(candidate_id)
+                    if state is not None and state.chapter_key == key and (source is None or state.source_type == source):
+                        seen_recovered_ids.add(candidate_id)
+                        recovered.append(state)
             if len(recovered) > 1:
                 raise CheckpointConflictError('Aynı kaynak/bölüm için birden fazla kurtarılabilir kayıt var')
             if recovered:
@@ -643,6 +652,14 @@ class CheckpointManager:
         if any(original.strip() and not translated.strip() for original, translated in
                zip(state.original_paragraphs, state.translated_paragraphs)):
             raise CheckpointError('Eksik metin varken bölüm tamamlanamaz')
+        prev_fields = (
+            state.title_status,
+            state.text_status,
+            state.epub_status,
+            state.export_status,
+            state.status,
+            state.completed_at,
+        )
         state.title_status = 'completed' if state.translated_chapter_title else 'not_required'
         state.text_status = 'completed'
         state.epub_status = 'completed'
@@ -650,7 +667,18 @@ class CheckpointManager:
             state.export_status = 'not_required'
         state.status = "completed"
         state.completed_at = datetime.now().isoformat()
-        self.save(state, backup=False)
+        try:
+            self.save(state, backup=True)
+        except Exception:
+            (
+                state.title_status,
+                state.text_status,
+                state.epub_status,
+                state.export_status,
+                state.status,
+                state.completed_at,
+            ) = prev_fields
+            raise
 
     def delete(self, chapter_id: str) -> bool:
         """İlgili bölümün kayıt ve yedek dosyalarını siler."""

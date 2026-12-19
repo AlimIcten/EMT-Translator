@@ -174,7 +174,7 @@ def format_fixed_turkish_title(chapter_key: str, translated_core: str) -> str:
             return prefix
         return f"{prefix}: {clean_core}"
 
-    if ChapterKey.parse(ch_k).suffix:
+    if ch_k and ChapterKey.parse(ch_k).suffix:
         prefix = f"Ara Bölüm {ch_k}"
         if not clean_core or clean_core.lower() in ("ara bölüm", "interlude"):
             return prefix
@@ -931,8 +931,11 @@ class WCTScraper:
                 continue
             if any(
                 skip_w in low_text
-                for skip_w in ("pdf", "epub", "compilation", "donate", "table of contents", "arc 1", "arc 2", "arc 3", "arc 4", "arc 5", "arc 6")
-            ) and f"arc {arc_number}" not in low_text:
+                for skip_w in ("pdf", "epub", "compilation", "donate", "table of contents")
+            ):
+                continue
+            arc_mentions = [int(m.group(1)) for m in re.finditer(r"\barc\s+(\d+)\b", low_text)]
+            if arc_mentions and arc_number not in arc_mentions:
                 continue
 
             try:
@@ -968,16 +971,20 @@ class WCTScraper:
 
             # 1. Açık Bölüm Numarası (Chapter 75, Chapter 75B, Chapter 11.5 vb.)
             m_num = re.search(
-                r"\b(?:Chapter|Ch\.?)\s*(\d+(?:\.\d+)?[A-Za-z]?)(?![0-9])",
+                r"\b(?:Chapter|Ch\.?)\s*(\d+(?:\.\d+|[A-Za-z])?)(?![\w.])",
                 full_candidate,
                 re.IGNORECASE,
             )
             if not m_num:
-                m_num = re.search(r"chapter-(\d+(?:[.-]\d+)?[a-z]?)(?![0-9a-z])", low_href)
+                m_num = re.search(r"chapter-(\d+(?:[.-]\d+|[a-z])?)(?![0-9a-z])", low_href)
 
             if m_num:
                 raw_token = m_num.group(1).replace("-", ".")
-                ch_key = normalize_chapter_key(raw_token)
+                try:
+                    ch_key = normalize_chapter_key(raw_token)
+                except ValueError:
+                    ch_key = None
+            if ch_key:
                 if ch_key in seen_keys:
                     raise ContentParseError('WCT fihristi', f'Aynı bölüm kimliğinde farklı URL: {ch_key}')
                 identity = ChapterKey.parse(ch_key)
@@ -1096,7 +1103,7 @@ class WCTScraper:
         clean_title = raw_title.strip()
         # Sadece 'Arc X Chapter Y - Title' veya 'Chapter Y: Title' başındaki前缀'i temizle, kelime içi '-' (Thirty-One) koru!
         m_clean = re.match(
-            r"^(?:Arc\s*\d+\s*[–\-:,]?\s*)?(?:Chapter|Ch\.?)\s*\d+(?:\.\d+)?\s*(?:[–—:]|\s+-\s+)\s*(.+)$",
+            r"^(?:Arc\s*\d+\s*[–\-:,]?\s*)?(?:Chapter|Ch\.?)\s*\d+(?:\.\d+|[A-Za-z])?\s*(?:[–—:]|\s+-\s+)\s*(.+)$",
             clean_title,
             re.IGNORECASE,
         )

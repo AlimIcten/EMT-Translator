@@ -47,6 +47,11 @@ public final class TranslationForegroundService extends Service {
     }
 
     public static void updateProgress(Context context, String title, String detail, int percent) {
+        synchronized (TranslationForegroundService.class) {
+            if (owner == null || (!"running".equals(state) && !"starting".equals(state))) {
+                return;
+            }
+        }
         try {
             NotificationManager manager = context.getSystemService(NotificationManager.class);
             if (manager == null) return;
@@ -183,6 +188,7 @@ public final class TranslationForegroundService extends Service {
             promoteToForeground();
         } catch (RuntimeException error) {
             synchronized (TranslationForegroundService.class) {
+                owner = null;
                 state = "failed";
             }
             releaseWakeLock();
@@ -209,6 +215,7 @@ public final class TranslationForegroundService extends Service {
                 promoteToForeground();
             } catch (RuntimeException error) {
                 synchronized (TranslationForegroundService.class) {
+                    owner = null;
                     state = "failed";
                 }
                 releaseWakeLock();
@@ -221,10 +228,32 @@ public final class TranslationForegroundService extends Service {
     // Signature added in API 35; deliberately no @Override so SDK 34 can build.
     public void onTimeout(int startId, int foregroundServiceType) {
         synchronized (TranslationForegroundService.class) {
+            owner = null;
             state = "timeout";
         }
         releaseWakeLock();
         stopForeground(STOP_FOREGROUND_REMOVE);
+        // Notify Python worker to cancel gracefully so background work does not outlive the FGS quota.
+        final Context appCtx = getApplicationContext();
+        new Thread(() -> {
+            try {
+                if (com.chaquo.python.Python.isStarted()) {
+                    java.io.File dataRoot = new java.io.File(appCtx.getFilesDir(), "emt-data");
+                    java.io.File seedRoot = new java.io.File(appCtx.getCacheDir(), "emt-seed");
+                    com.chaquo.python.Python py = com.chaquo.python.Python.getInstance();
+                    com.chaquo.python.PyObject mod = py.getModule("src.android_bridge");
+                    com.chaquo.python.PyObject bridge = mod.callAttr(
+                            "get_bridge", dataRoot.getAbsolutePath(), seedRoot.getAbsolutePath());
+                    bridge.callAttr("cancel_translation");
+                }
+            } catch (Exception ignored) {
+            }
+        }, "emt-fgs-timeout-cancel").start();
+        showFinishedNotification(
+                appCtx,
+                "Çeviri Duraklatıldı",
+                "Android arka plan süre sınırı doldu; ilerlemeniz kaydedildi, uygulamayı açıp devam edebilirsiniz."
+        );
         stopSelf();
     }
 
@@ -234,9 +263,11 @@ public final class TranslationForegroundService extends Service {
         synchronized (TranslationForegroundService.class) {
             if (instance == this) {
                 instance = null;
-                if (serviceOwner != null && serviceOwner.equals(owner)
-                        && !"failed".equals(state) && !"timeout".equals(state)) {
-                    state = "stopped";
+                if (serviceOwner != null && serviceOwner.equals(owner)) {
+                    owner = null;
+                    if (!"failed".equals(state) && !"timeout".equals(state)) {
+                        state = "stopped";
+                    }
                 }
             }
         }

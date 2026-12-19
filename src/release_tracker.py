@@ -17,7 +17,7 @@ def _validate(data):
         if name not in SOURCES or not isinstance(source, dict):
             raise ValueError('Yayın takip kaynağı geçersiz.')
         if 'arc' in source:
-            if type(source['arc']) is not int or source['arc'] < 1 or not isinstance(source.get('keys'), list):
+            if type(source['arc']) is not int or source['arc'] < 1 or not isinstance(source.get('keys'), list) or not source['keys']:
                 raise ValueError('Yayın snapshot değeri geçersiz.')
             for key in source['keys']:
                 ChapterKey.parse(key)

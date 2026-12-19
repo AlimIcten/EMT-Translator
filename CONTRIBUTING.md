@@ -27,8 +27,8 @@ python3.10 -m venv .buildenv
 3. Gönderiminizden önce testleri çalıştırın / run the checks before pushing:
 
    ```bash
-   python -m compileall -q main.py src service tests tools
-   KIVY_NO_CONSOLELOG=1 .buildenv/bin/python tools/run_tests.py --report /tmp/emt-tests.json
+   python -m compileall -q src tests tools
+   .buildenv/bin/python tools/release_gate.py --report /tmp/emt-tests.json
    ```
 
 4. Davranış değişikliği için test ekleyin (`tests/`). / Add tests for behavior changes.
@@ -37,8 +37,8 @@ python3.10 -m venv .buildenv
 
 ## Kurallar / Guidelines
 
-- Yeni bağımlılık eklemeden önce issue'da tartışın; `ci/requirements-*.txt` ve `buildozer.spec` sürümleri sabitlenmiştir.
-  Discuss new dependencies first; versions in `ci/requirements-*.txt` and `buildozer.spec` are pinned.
+- Yeni bağımlılık eklemeden önce issue'da tartışın; `ci/requirements-test.txt` ve `android_app/app/build.gradle.kts` sürümleri sabitlenmiştir.
+  Discuss new dependencies first; versions in `ci/requirements-test.txt` and `android_app/app/build.gradle.kts` are pinned.
 - Gizli bilgileri asla commit etmeyin (`.env`, `*.keystore`, `gemini_api_key.enc`).
   Never commit secrets.
 - Arayüz metinleri Türkçedir. / UI strings are in Turkish.

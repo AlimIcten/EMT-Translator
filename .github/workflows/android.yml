@@ -1,4 +1,4 @@
-name: Offline checks and Android APK
+name: Offline checks and Android Compose APK
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       build_apk:
-        description: Build a debug APK after all offline checks pass
+        description: Build a release arm64-v8a Compose APK after all offline checks pass
         type: boolean
         default: false
 
@@ -14,12 +14,9 @@ permissions:
   contents: read
 
 jobs:
-  offline:
+  python-offline:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      KIVY_NO_ARGS: '1'
-      KIVY_NO_CONSOLELOG: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,19 +24,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.10.21'
-      - run: sudo apt-get update && sudo apt-get install -y xvfb libgl1 libegl1 libmtdev1 libxkbcommon0
       - name: Allow unprivileged user namespaces for isolated tmpfs ENOSPC tests
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - run: python -m pip install -r ci/requirements-test.txt
-      - run: python -m compileall -q main.py src service tests tools
-      - run: xvfb-run -a python tools/run_tests.py --profile-functions --report artifacts/test-report.json
-      - name: Require all UI and process checks
+      - run: python tools/release_gate.py --report artifacts/test-report.json
+      - name: Require zero unexpected skips
         run: python -c "import json; r=json.load(open('artifacts/test-report.json')); assert not r['skipped'], r['skipped']"
-      - name: Check package sources
-        run: python tools/prepare_android_build.py --destination .android-build
       - name: Record host versions
         if: always()
         run: |
@@ -54,11 +47,10 @@ jobs:
             artifacts/test-report.json
             artifacts/python-version.txt
             artifacts/python-packages.txt
-            .android-build/build-manifest.json
           include-hidden-files: true
           if-no-files-found: error
 
-  offline-py314-core:
+  python-py314-core:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -73,15 +65,13 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - run: python -m pip install certifi
-      - run: python -m compileall -q main.py src service tests tools
+      - run: python -m pip install certifi==2026.11.20
+      - run: python -m compileall -q src tests tools
       - run: python tools/run_tests.py --report /tmp/emt-py314-core.json
 
-  apk:
-    needs: offline
-    if: github.event_name == 'workflow_dispatch' && inputs.build_apk
+  android-compose-check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,52 +83,43 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install Android build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y git zip unzip build-essential autoconf automake libtool pkg-config zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev
-          python -m pip install -r ci/requirements-build.txt
-          # The pinned p4a/Python 3.14 build uses Cython 3; Buildozer's legacy
-          # Cython<3 metadata must not silently downgrade that compiler.
-          python -m pip install --no-deps buildozer==1.6.0
-      - name: Prepare isolated sources
-        run: python tools/prepare_android_build.py --destination .android-build
-      - name: Record toolchain
+          cache: gradle
+      - name: Run Kotlin unit tests, Android Lint, and Release Kotlin compile
+        working-directory: android_app
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:compileReleaseKotlin -PemtAbi=arm64-v8a --no-daemon
+
+  android-release-apk:
+    needs: [python-offline, android-compose-check]
+    if: github.event_name == 'workflow_dispatch' && inputs.build_apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.10.21'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Build Compose Release APK (arm64-v8a)
+        working-directory: android_app
+        run: ./gradlew :app:assembleRelease -PemtAbi=arm64-v8a --no-daemon
+      - name: Verify Compose APK via Release Gate
+        run: python tools/release_gate.py --skip-tests --apk android_app/app/build/outputs/apk/release/app-release.apk
+      - name: Record APK SHA-256
         run: |
           mkdir -p artifacts
-          python --version > artifacts/python-version.txt
-          python -m pip freeze > artifacts/python-packages.txt
-          java -version 2> artifacts/java-version.txt
-          cp .android-build/build-manifest.json artifacts/
-      - name: Build debug APK without inherited tokens or API keys
-        run: |
-          python tools/build_android.py --stage .android-build
-      - name: Collect build diagnostics
-        if: always()
-        run: |
-          mkdir -p artifacts
-          for file in .android-build/build.log .android-build/toolchain.json .android-build/apk-verification.json; do
-            if test -f "$file"; then cp "$file" artifacts/; fi
-          done
-      - name: Record APK checksums
-        run: sha256sum .android-build/bin/*.apk > artifacts/apk-sha256.txt
+          cp android_app/app/build/outputs/apk/release/app-release.apk artifacts/EMT_Translator-arm64-v8a.apk
+          (cd artifacts && sha256sum EMT_Translator-arm64-v8a.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success()
         with:
-          name: emt-debug-apk
-          path: .android-build/bin/*.apk
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: android-build-report
+          name: emt-compose-release-apk
           path: |
-            artifacts/python-version.txt
-            artifacts/python-packages.txt
-            artifacts/java-version.txt
-            artifacts/build-manifest.json
-            artifacts/build.log
-            artifacts/toolchain.json
-            artifacts/apk-verification.json
-            artifacts/apk-sha256.txt
+            artifacts/EMT_Translator-arm64-v8a.apk
+            artifacts/SHA256SUMS.txt
           if-no-files-found: error

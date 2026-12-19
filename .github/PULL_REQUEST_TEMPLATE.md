@@ -14,8 +14,9 @@ Closes #
 
 ## Test
 
-- [ ] `python -m compileall -q main.py src service tests tools`
-- [ ] `tools/run_tests.py` geçti / passes
+- [ ] `python -m compileall -q src tests tools`
+- [ ] `tools/release_gate.py` geçti / passes
+- [ ] Kotlin/Android değişikliği varsa `cd android_app && ./gradlew :app:testDebugUnitTest :app:lintDebug -PemtAbi=arm64-v8a` geçti
 - [ ] Gerekirse yeni test eklendi / New tests added where needed
 - [ ] Android cihazda denendi (varsa) / Tested on an Android device (if applicable)
 

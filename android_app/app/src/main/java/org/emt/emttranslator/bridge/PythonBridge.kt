@@ -64,6 +64,27 @@ class PythonBridge(
         }
     }
 
+    suspend fun attachEventListener(onEvent: (JSONObject) -> Unit): JSONObject =
+        withContext(Dispatchers.IO) {
+            try {
+                val cb = EventCallbackAdapter(onEvent)
+                val raw = ensureBridge().callAttr("attach_event_listener", cb).toString()
+                JSONObject(raw)
+            } catch (e: Exception) {
+                JSONObject().apply {
+                    put("ok", false)
+                    put("error", e.message ?: "Dinleyici bağlanamadı")
+                }
+            }
+        }
+
+    fun detachEventListenerAsync() {
+        try {
+            bridgeObj?.callAttr("detach_event_listener")
+        } catch (_: Exception) {
+        }
+    }
+
     suspend fun cancelTranslation(): JSONObject = callJson("cancel_translation")
     suspend fun getTranslationProgress(): JSONObject = callJson("get_translation_progress")
     suspend fun clearLogs(): JSONObject = callJson("clear_logs")
@@ -206,6 +227,15 @@ class PythonBridge(
 
     suspend fun dismissAppUpdate(version: String): JSONObject =
         callJson("dismiss_app_update", version)
+
+    suspend fun createBackupArchive(includeEpubs: Boolean = false): JSONObject =
+        callJson("create_backup_archive", includeEpubs)
+
+    suspend fun restoreBackupArchive(zipPath: String): JSONObject =
+        callJson("restore_backup_archive", zipPath)
+
+    suspend fun exportDiagnosticsReport(deviceInfoJson: String = ""): JSONObject =
+        callJson("export_diagnostics_report", deviceInfoJson)
 }
 
 class EventCallbackAdapter(

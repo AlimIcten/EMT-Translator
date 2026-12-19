@@ -25,7 +25,7 @@ from .logger import get_logger
 logger = get_logger()
 
 USER_GLOSSARY_FILENAME = "user_glossary.json"
-_LATIN_KEY_RE = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ÿ0-9 _'’\-\.]+$")
+_LATIN_KEY_RE = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ÿ0-9 _'’\-\.,:]+$")
 _PURE_HIRAGANA_RE = re.compile(r"^[\u3040-\u309f\u30fc]+$")
 _CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
 _PURE_KANJI_RE = re.compile(r"^[\u3400-\u4dbf\u4e00-\u9fff]+$")
@@ -34,6 +34,10 @@ _PURE_KATAKANA_RE = re.compile(r"^[\u30a0-\u30ff・ー]+$")
 
 def _normalize_apostrophe(text: str) -> str:
     return text.replace("\u2019", "'").replace("\u2018", "'")
+
+
+def _tr_lower(text: str) -> str:
+    return text.replace("İ", "i").replace("I", "ı").lower()
 # Otomatik öğrenmede saf 2-kanjilik sıradan kelimelerin (割り物, 無音, 迷子 vb.)
 # sızmasını engellemek için yalnızca seriye özgü unvan/mekan/silah son eklerine izin ver.
 _SAFE_TWO_KANJI_SUFFIXES = (
@@ -181,9 +185,11 @@ def is_valid_glossary_term(source_term: str, target_term: str, strict_auto: bool
         "。", "、", "！", "？", "!", "?", "…", "――", "——", "『", "』",
         "「", "」", "～", "~", "(", ")", "（", "）", "[", "]", "【", "】",
         "<", ">", "/",
-        ":", ";", "：", "；", "\"", "\n", "\r", "\t",
+        ";", "：", "；", "\"", "\n", "\r", "\t",
     )
     if any(c in s for c in forbidden_chars) or any(c in t for c in forbidden_chars):
+        return False
+    if strict_auto and (":" in s or ":" in t or "," in s):
         return False
     # Hedef Türkçe karşılıkta çevrilmemiş Japonca karakter veya üç nokta bulunamaz
     if _CJK_CHAR_RE.search(t) or "..." in t:
@@ -191,11 +197,13 @@ def is_valid_glossary_term(source_term: str, target_term: str, strict_auto: bool
     if strict_auto and t.endswith(".") and len(t.split()) >= 2:
         return False
 
-    is_latin = bool(_LATIN_KEY_RE.match(s))
+    is_latin = bool(_LATIN_KEY_RE.match(s)) and not bool(_CJK_CHAR_RE.search(s))
 
     if is_latin:
         words = s.split()
-        if len(words) > 5 or len(s) > 42:
+        max_words = 5 if strict_auto else 8
+        max_len = 42 if strict_auto else 64
+        if len(words) > max_words or len(s) > max_len:
             return False
         low_s = s.lower()
         if low_s in AUTO_STOPWORDS_EN:
@@ -207,7 +215,7 @@ def is_valid_glossary_term(source_term: str, target_term: str, strict_auto: bool
             # Sadece "The ..." ile başlayanlarda özel istisna yoksa başındaki The kırpılmalı
             if strict_auto:
                 return False
-        if " and " in low_s or " or " in low_s:
+        if strict_auto and (" and " in low_s or " or " in low_s):
             return False
         if strict_auto:
             # Otomatik modda İngilizce terimin ilk harfi mutlaka büyük olmalı (Proper Noun / Title Case)
@@ -221,7 +229,10 @@ def is_valid_glossary_term(source_term: str, target_term: str, strict_auto: bool
         if s.startswith(("・", "ー")) or s.endswith("・"):
             return False
         is_pure_katakana = bool(_PURE_KATAKANA_RE.fullmatch(s))
-        max_jp_len = 18 if is_pure_katakana else 12
+        if strict_auto:
+            max_jp_len = 18 if is_pure_katakana else 12
+        else:
+            max_jp_len = 24
         if len(s) > max_jp_len:
             return False
         if strict_auto and is_pure_katakana and len(s) <= 2:
@@ -237,10 +248,11 @@ def is_valid_glossary_term(source_term: str, target_term: str, strict_auto: bool
             s,
         ):
             return False
-        # Cümle edatları (は, が, を, に, へ, で, と, から, なら, たら, て, し) içeriyorsa reddet
-        if re.search(r"(は|が|を|に|へ|で|と|から|なら|たら|って|して|いた|った|ない|れる|られる)", s):
-            return False
+        # Cümle edatları (は, が, を, に, へ, で, と, から, なら, たら, て, し) yalnızca strict_auto modda reddedilir
+        # (死に戻り gibi kanonik bileşik terimler kullanıcının özel sözlüğünde korunur)
         if strict_auto:
+            if re.search(r"(は|が|を|に|へ|で|と|から|なら|たら|って|して|いた|った|ない|れる|られる)", s):
+                return False
             # 'の' dışındaki hiragana içeren fiil/sıfat/deyim kalıplarını (割り物 vb.) reddet
             if re.search(r"[\u3040-\u309f]", s.replace("の", "")):
                 return False
@@ -432,13 +444,14 @@ class Glossary:
                 mapping.pop(existing_key, None)
             mapping[key] = (value, 'user')
             lower_to_key[key.lower()] = key
-        self.user_custom_terms, self._jp_to_tr = terms, mapping
-        self._user_keys_lower = {key.lower() for key in terms}
-        if self._lazy_patterns:
-            self._patterns_dirty = True
-        else:
-            self._rebuild_patterns()
-        self._user_revision = self._user_signature()
+        with self._pattern_lock:
+            self.user_custom_terms, self._jp_to_tr = terms, mapping
+            self._user_keys_lower = {key.lower() for key in terms}
+            if self._lazy_patterns:
+                self._patterns_dirty = True
+            else:
+                self._rebuild_patterns()
+            self._user_revision = self._user_signature()
 
     def _refresh_user_terms(self):
         if getattr(self._user_mutation, 'active', False) or self._user_signature() == self._user_revision:
@@ -447,24 +460,41 @@ class Glossary:
             if self._user_signature() != self._user_revision:
                 self._publish_user_terms(self._read_user_terms())
 
+    @staticmethod
+    def _compile_cjk_regex(keys: List[str]) -> Optional[re.Pattern]:
+        if not keys:
+            return None
+        parts = []
+        for k in keys:
+            esc = re.escape(k)
+            # Saf katakana isimlerin (アル, レム, ラム, ロイ, ライ, ニコ, イア vb.)
+            # günlük kelimelerin ortasını parçalamasını önle (ör. リアル, ヒロイン, ハーレム).
+            if _PURE_KATAKANA_RE.fullmatch(k):
+                parts.append(rf"(?<![\u30a1-\u30f4\u30fc]){esc}(?![\u30a1-\u30f4\u30fc])")
+            else:
+                parts.append(esc)
+        return re.compile("|".join(parts))
+
     def _rebuild_patterns(self):
         cjk_keys: List[str] = []
         safe_cjk_keys: List[str] = []
         latin_list: List[Tuple[str, str, str, Optional[re.Pattern], str]] = []
 
-        sorted_keys = sorted(self._jp_to_tr.keys(), key=len, reverse=True)
+        mapping_snapshot = dict(self._jp_to_tr)
+        user_snapshot = dict(self.user_custom_terms)
+        sorted_keys = sorted(mapping_snapshot.keys(), key=len, reverse=True)
         for src_key in sorted_keys:
-            tr_val, cat = self._jp_to_tr[src_key]
+            tr_val, cat = mapping_snapshot[src_key]
             # 1. Saygı eklerini (honorifics: たん, さん, くん, ちゃん, 様 vb.) ASLA kör metin değişimine sokma!
             if cat == "honorifics":
                 continue
-            if _LATIN_KEY_RE.match(src_key):
-                low_k = src_key.lower()
+            if not _CJK_CHAR_RE.search(src_key):
+                low_k = _normalize_apostrophe(src_key).lower()
                 first_tok = re.findall(r"[a-z0-9]+", low_k)
                 first_w = first_tok[0] if first_tok else ""
                 word_re = (
-                    re.compile(r"\b" + re.escape(src_key) + r"\b", re.IGNORECASE)
-                    if len(src_key) <= 4
+                    re.compile(r"\b" + re.escape(low_k) + r"\b", re.IGNORECASE)
+                    if len(src_key) <= 4 or " " in low_k
                     else None
                 )
                 latin_list.append((src_key, low_k, tr_val, word_re, first_w))
@@ -489,22 +519,16 @@ class Glossary:
             else:
                 previous.append(index)
         self._latin_by_first_word = by_word
-        self._user_keys_lower = {key.lower() for key in self.user_custom_terms}
+        user_keys_lower = {key.lower() for key in user_snapshot}
+        self._user_keys_lower = user_keys_lower
 
-        if cjk_keys:
-            joined = "|".join(re.escape(k) for k in cjk_keys)
-            self._cjk_combined_re = re.compile(joined)
-        else:
-            self._cjk_combined_re = None
-        if safe_cjk_keys:
-            self._cjk_safe_combined_re = re.compile("|".join(re.escape(k) for k in safe_cjk_keys))
-        else:
-            self._cjk_safe_combined_re = None
+        self._cjk_combined_re = self._compile_cjk_regex(cjk_keys)
+        self._cjk_safe_combined_re = self._compile_cjk_regex(safe_cjk_keys)
         # Readers capture one published generation. Rebuilds may run while UI
         # and translation workers read; a new rank must never use an old list.
         self._matching_cache = (
-            self._cjk_combined_re, self._jp_to_tr, latin_list,
-            by_word, self._base_keys_lower, self._user_keys_lower,
+            self._cjk_combined_re, mapping_snapshot, latin_list,
+            by_word, self._base_keys_lower, user_keys_lower,
             self._cjk_safe_combined_re,
         )
         self._patterns_dirty = False
@@ -650,7 +674,7 @@ class Glossary:
                     nk = _normalize_apostrophe(base_k).lower()
                     base_norm_lower[nk] = base_tr
                     if _PURE_KATAKANA_RE.fullmatch(base_k):
-                        base_katakana_by_tr.setdefault(base_tr.lower(), []).append(base_k)
+                        base_katakana_by_tr.setdefault(_tr_lower(base_tr), []).append(base_k)
 
                 kept: Dict[str, str] = {}
                 removed = 0
@@ -664,16 +688,16 @@ class Glossary:
                         removed += 1
                         continue
 
-                    # 2. Eski 12-karakter katakana kırpılmasından kalan parça (tam hâli ana sözlükte aynı TR ile var)
-                    if _PURE_KATAKANA_RE.fullmatch(norm_k):
-                        full_cands = base_katakana_by_tr.get(v.lower(), ())
-                        if any(len(fk) > len(norm_k) and norm_k in fk for fk in full_cands):
+                    # 2. Eski 12-karakter katakana kırpılmasından kalan önek (tam hâli ana sözlükte aynı TR ile var)
+                    if _PURE_KATAKANA_RE.fullmatch(norm_k) and len(norm_k) == 12:
+                        full_cands = base_katakana_by_tr.get(_tr_lower(v), ())
+                        if any(len(fk) > len(norm_k) and fk.startswith(norm_k) for fk in full_cands):
                             removed += 1
                             continue
 
                     # 3. Ana sözlükte birebir aynı (veya apostrof-normalize) karşılıkla zaten mevcut
                     base_tr = base_norm_lower.get(norm_k.lower())
-                    if base_tr is not None and base_tr.strip().lower() == v.lower():
+                    if base_tr is not None and _tr_lower(base_tr.strip()) == _tr_lower(v):
                         removed += 1
                         continue
 
@@ -760,7 +784,8 @@ class Glossary:
 
         # 2. Latin/İngilizce Terimler: İlk kelimesi metinde hiç geçmeyenleri O(1) küme kontrolüyle atla
         if len(found_terms) < max_terms and latin_entries:
-            text_lower = text.lower()
+            norm_text = _normalize_apostrophe(text)
+            text_lower = norm_text.lower()
             text_words = set(re.findall(r"[a-z0-9]+", text_lower))
             candidates = []
             for word in chain(("",), text_words):
@@ -775,7 +800,7 @@ class Glossary:
                 entry = latin_entries[index]
                 orig_key, low_key, tr_val, word_re = entry[0], entry[1], entry[2], entry[3]
                 if low_key in text_lower:
-                    if word_re is not None and not word_re.search(text):
+                    if word_re is not None and not word_re.search(norm_text):
                         continue
                     found_terms[orig_key] = tr_val
                     if len(found_terms) >= max_terms:
@@ -789,12 +814,12 @@ class Glossary:
 
     def search(self, query: str = "", limit: int = 40) -> List[Tuple[str, str, str]]:
         self._refresh_user_terms()
-        q_lower = query.strip().lower()
+        q_lower = _tr_lower(_normalize_apostrophe(query.strip()))
         user_results = []
         base_results = []
 
         for src, (tr, cat) in self._jp_to_tr.items():
-            if not q_lower or (q_lower in src.lower() or q_lower in tr.lower()):
+            if not q_lower or (q_lower in _tr_lower(_normalize_apostrophe(src)) or q_lower in _tr_lower(tr)):
                 if cat == "user":
                     user_results.append((src, tr, "Özel"))
                 else:

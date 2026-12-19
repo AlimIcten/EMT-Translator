@@ -83,13 +83,18 @@ def legacy_chapter_key(value):
 def resolve_legacy_key(stored_key, original_title='', source_url=''):
     """Use explicit chapter tokens as evidence; never guess a lost letter."""
     tokens = []
-    title = re.search(r'\b(?:Chapter|Ch\.?)\s*(\d+(?:\.\d+)?[A-Za-z]?)(?![\w.])', original_title, re.I)
-    url = re.search(r'chapter-(\d+(?:[.-]\d+)?[A-Za-z]?)(?![\w.])', source_url, re.I)
+    title = re.search(r'\b(?:Chapter|Ch\.?)\s*(\d+(?:\.\d+|[A-Za-z])?)(?![\w.])', original_title, re.I)
+    url = re.search(r'chapter-(\d+(?:[.-]\d+|[A-Za-z])?)(?![\w.])', source_url, re.I)
     for match in (title, url):
         if match:
             token = match.group(1).replace('-', '.')
-            if legacy_chapter_key(token) == stored_key or token.upper() == stored_key.upper():
-                tokens.append(normalize_chapter_key(token))
+            try:
+                norm_tok = normalize_chapter_key(token)
+                leg_tok = legacy_chapter_key(norm_tok)
+            except ValueError:
+                continue
+            if leg_tok == stored_key or norm_tok.upper() == stored_key.upper():
+                tokens.append(norm_tok)
     if len(set(tokens)) > 1:
         raise ValueError('Eski bölüm kimliği için başlık ve URL kanıtları çelişiyor')
     return tokens[0] if tokens else normalize_chapter_key(stored_key)

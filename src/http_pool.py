@@ -147,7 +147,8 @@ def pooled_request_bytes(
             data = resp.read(max_bytes + 1)
             if len(data) > max_bytes:
                 conn.close()
-                raise OverflowError(f"Yanıt boyutu sınırı aşıldı: {url}")
+                from .logger import mask_url
+                raise OverflowError(f"Yanıt boyutu sınırı aşıldı: {mask_url(url)}")
 
             conn_hdr = resp_headers.get("connection", "").lower()
             if "close" in conn_hdr or resp.will_close:

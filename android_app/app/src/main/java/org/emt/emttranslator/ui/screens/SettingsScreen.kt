@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,11 +40,15 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,7 +78,12 @@ fun SettingsScreen(
     onScheduleUpdateCheck: (Int) -> Unit,
     onRequestBatteryOptimization: () -> Unit,
     onIsBatteryOptimizationExempt: () -> Boolean,
+    onEnsureNotificationPermission: () -> Unit = {},
     onOpenUrl: (String) -> Unit,
+    onShareFile: (String) -> Unit = {},
+    onRequestRestoreBackup: () -> Unit = {},
+    onShareDiagnosticsText: (String) -> Unit = {},
+    deviceInfoJson: String = "{}",
 ) {
     val c = LocalEMTColors.current
     val st = vm.settings
@@ -91,9 +101,19 @@ fun SettingsScreen(
     var newModelText by remember { mutableStateOf("") }
     var batteryExempt by remember { mutableStateOf(onIsBatteryOptimizationExempt()) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(Unit) {
         vm.loadSettings()
         batteryExempt = onIsBatteryOptimizationExempt()
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryExempt = onIsBatteryOptimizationExempt()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val tfColors = OutlinedTextFieldDefaults.colors(
@@ -496,6 +516,58 @@ fun SettingsScreen(
 
             ThinDivider(Modifier.padding(top = 8.dp))
 
+            // SECTION: VERİ YÖNETİMİ & TANILAMA
+            SectionHeader("VERİ YÖNETİMİ & TANILAMA")
+            Text(
+                text = "Çevrilmiş bölümleri, özel sözlüğü, okuma konumlarını ve ayarları API anahtarı olmadan yedekleyebilir veya tanılama raporu paylaşabilirsiniz.",
+                color = c.textSub,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CompactPillButton(
+                    text = if (vm.backupBusy) "Hazırlanıyor…" else "Tam Yedek Al (.zip)",
+                    filled = false,
+                    enabled = !vm.backupBusy,
+                    onClick = {
+                        vm.exportBackup(includeEpubs = false) { path, count ->
+                            vm.showMessage("Yedek hazır ($count dosya) — paylaşılıyor…")
+                            onShareFile(path)
+                        }
+                    },
+                )
+                CompactPillButton(
+                    text = "Yedekten Geri Yükle",
+                    filled = false,
+                    enabled = !vm.backupBusy && !vm.progress.isRunning,
+                    onClick = onRequestRestoreBackup,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+            ) {
+                CompactPillButton(
+                    text = if (vm.diagnosticsBusy) "Rapor hazırlanıyor…" else "Tanılama Raporu Paylaş (.txt)",
+                    filled = false,
+                    enabled = !vm.diagnosticsBusy,
+                    onClick = {
+                        vm.exportDiagnostics(deviceInfoJson) { text ->
+                            onShareDiagnosticsText(text)
+                        }
+                    },
+                )
+            }
+
+            ThinDivider(Modifier.padding(top = 8.dp))
+
             // SECTION: UYGULAMA
             SectionHeader("UYGULAMA")
             Row(
@@ -505,7 +577,7 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("EMT Translator", color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     Text("Sürüm v${st.version} · Jetpack Compose", color = c.textSub, fontSize = 12.sp)
                 }
@@ -707,6 +779,9 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
+                                if (opt.hours > 0) {
+                                    onEnsureNotificationPermission()
+                                }
                                 vm.setUpdateIntervalHours(opt.hours, onScheduleUpdateCheck)
                                 showIntervalSheet = false
                             }
@@ -730,7 +805,12 @@ fun SettingsScreen(
 
     if (showAddKeySheet) {
         EMTModalBottomSheet(onDismissRequest = { showAddKeySheet = false }) {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Column(
+                Modifier
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) {
                 Text(
                     text = "Gemini API Anahtarı Ekle",
                     color = c.text,
@@ -739,7 +819,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Android Keystore ile şifrelenir. Birden fazla anahtarı virgülle ayırarak yapıştırabilirsiniz.",
+                    text = "Android Keystore ile şifrelenir. Birden fazla anahtarı virgülle veya satır sonuyla ayırarak yapıştırabilirsiniz.",
                     color = c.textSub,
                     fontSize = 12.sp,
                 )
@@ -748,7 +828,9 @@ fun SettingsScreen(
                     value = newKeyText,
                     onValueChange = { newKeyText = it },
                     label = { Text("AIza…") },
-                    singleLine = true,
+                    singleLine = false,
+                    minLines = 1,
+                    maxLines = 4,
                     colors = tfColors,
                     visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {

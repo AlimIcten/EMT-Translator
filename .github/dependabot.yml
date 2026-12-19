@@ -11,6 +11,17 @@ updates:
     commit-message:
       prefix: "deps"
 
+  - package-ecosystem: gradle
+    directory: /android_app
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      android-gradle:
+        patterns: ["*"]
+    commit-message:
+      prefix: "deps"
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -21,5 +32,5 @@ updates:
     commit-message:
       prefix: "ci"
 
-# Not / Note: buildozer.spec (APK runtime: certifi, kivy, pyjnius, chardet) and the
-# vendored libs/ directory are not supported by Dependabot; review them manually.
+# Not / Note: Chaquopy pip pins in android_app/app/build.gradle.kts (certifi, beautifulsoup4,
+# soupsieve) are verified by tools/release_gate.py and reviewed manually during releases.

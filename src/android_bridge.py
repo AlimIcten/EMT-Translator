@@ -21,7 +21,9 @@ from .api_budget import APIBudget
 from .chapter_identity import chapter_sort_key, normalize_chapter_key
 from .config import DEFAULT_GEMINI_MODELS
 from .epub_builder import build_arc_omnibus_epub, get_epub_path
-from .exceptions import TranslationCancelledError
+from .exceptions import SecretStorageError, TranslationCancelledError
+from .logger import redact_sensitive_text
+from .release_tracker import ReleaseTracker
 from .session import AppSession
 from .translation_controller import TranslationController
 from .translator import is_separator_paragraph
@@ -51,7 +53,7 @@ def _json_ok(**payload: Any) -> str:
 
 
 def _json_err(message: str, code: str = "error") -> str:
-    return json.dumps({"ok": False, "code": code, "error": str(message)}, ensure_ascii=False)
+    return json.dumps({"ok": False, "code": code, "error": redact_sensitive_text(str(message))}, ensure_ascii=False)
 
 
 def _mask_key(key: str) -> str:
@@ -164,15 +166,20 @@ class EMTBridge:
         version_changed = current_marker != __version__
 
         copied_any = False
+        glossary_copied = False
         for filename in ("glossary.json", "character_voices.json"):
             src = assets_dir / filename
             dst = self._root / filename
-            if src.is_file() and (not dst.exists() or version_changed):
+            if not src.is_file():
+                continue
+            if not dst.exists() or version_changed:
                 try:
                     tmp = self._root / f".{filename}.seed.tmp"
                     shutil.copy2(src, tmp)
                     os.replace(tmp, dst)
                     copied_any = True
+                    if filename == "glossary.json":
+                        glossary_copied = True
                 except OSError:
                     pass
 
@@ -184,9 +191,11 @@ class EMTBridge:
             except OSError:
                 pass
 
-        if version_changed or copied_any:
+        # Yalnızca gerçekten en az bir seed dosyası kopyalandığında (boş cacheDir/emt-seed değilken!)
+        # uzlaştırma yap ve .seed_version yaz.
+        if copied_any:
             glossary_dst = self._root / "glossary.json"
-            if glossary_dst.is_file() and (self._root / "user_glossary.json").is_file():
+            if (version_changed or glossary_copied) and glossary_dst.is_file() and (self._root / "user_glossary.json").is_file():
                 try:
                     from .glossary import Glossary
                     gl = Glossary(str(glossary_dst), user_dir=self._root, lazy_patterns=True)
@@ -210,6 +219,18 @@ class EMTBridge:
         except Exception:
             return list(DEFAULT_GEMINI_MODELS)
 
+    def attach_event_listener(self, event_cb: Optional[Callable[[str], None]] = None) -> str:
+        with self._lock:
+            self._event_cb = event_cb
+            prog = dict(self._progress)
+            logs = list(self._recent_logs[-120:])
+        return _json_ok(attached=event_cb is not None, progress=prog, logs=logs)
+
+    def detach_event_listener(self) -> str:
+        with self._lock:
+            self._event_cb = None
+        return _json_ok(detached=True)
+
     def _emit(self, event_type: str, **payload: Any):
         cb = self._event_cb
         if cb is None:
@@ -224,7 +245,7 @@ class EMTBridge:
             pass
 
     def _append_log(self, msg: str):
-        line = str(msg or "").strip()
+        line = redact_sensitive_text(str(msg or "").strip())
         if not line:
             return
         with self._lock:
@@ -245,9 +266,16 @@ class EMTBridge:
     def get_bootstrap_state(self) -> str:
         try:
             settings = self.session.load_user_settings() or {}
-            cfg = self.session.get_config(reload=True)
-            key_count = len(self._all_api_keys(cfg))
-            default_src = getattr(getattr(cfg, "source", None), "default_source", None) or "syosetu"
+            secret_err = ""
+            try:
+                cfg = self.session.get_config(reload=True)
+                key_count = len(self._all_api_keys(cfg))
+                default_src = getattr(getattr(cfg, "source", None), "default_source", None) or "syosetu"
+            except SecretStorageError as exc:
+                cfg = None
+                key_count = 0
+                default_src = "syosetu"
+                secret_err = str(exc)
             source = str(settings.get("ui_selected_source") or default_src).lower()
             if source not in ("wct", "syosetu"):
                 source = "syosetu"
@@ -272,6 +300,7 @@ class EMTBridge:
                 logs = list(self._recent_logs[-120:])
             return _json_ok(
                 version=__version__,
+                secret_storage_error=secret_err,
                 ui_theme=str(settings.get("ui_theme") or "emilia"),
                 ui_reader_theme=str(settings.get("ui_reader_theme") or "same"),
                 ui_reader_font_size=int(settings.get("ui_reader_font_size") or 16),
@@ -300,7 +329,20 @@ class EMTBridge:
             return list(range(1, 11))
 
     def _build_resume_dict(self, source: str) -> Dict[str, Any]:
-        target = self.session.get_resume_target(source=source)
+        try:
+            target = self.session.get_resume_target(source=source)
+        except SecretStorageError:
+            return {
+                "source": source,
+                "arc": 10,
+                "chapter_key": "1",
+                "has_history": False,
+                "last_completed_arc": None,
+                "last_completed_key": None,
+                "resume_incomplete": False,
+                "all_catalog_completed": False,
+                "reason": "API anahtarı yeniden girildiğinde kaldığınız yerden devam edebilirsiniz.",
+            }
         active_arc = int(getattr(target, "active_arc", 10) or 10)
         next_key = str(getattr(target, "next_chapter_to_translate", "") or "1")
         has_history = bool(getattr(target, "has_local_progress", False))
@@ -354,7 +396,13 @@ class EMTBridge:
         with self._lock:
             if self._is_running:
                 return _json_err("Zaten aktif bir çeviri işi var.", code="busy")
-            cfg = self.session.get_config(reload=True)
+            try:
+                cfg = self.session.get_config(reload=True)
+            except SecretStorageError as exc:
+                return _json_err(
+                    f"API anahtar deposu okunamadı; Ayarlar'dan anahtarınızı yeniden ekleyin. ({exc})",
+                    code="secret_storage_error",
+                )
             keys = self._all_api_keys(cfg)
             if not keys:
                 return _json_err("Önce Ayarlar'dan en az bir Gemini API anahtarı ekleyin.", code="no_api_key")
@@ -488,11 +536,18 @@ class EMTBridge:
                 self._append_log("[İptal] Çeviri durduruldu; ilerleme kaydedildi.")
             except Exception as exc:
                 job_state["had_error"] = True
-                self._append_log(f"[Hata] {exc}")
+                safe_err = redact_sensitive_text(str(exc))
+                self._append_log(f"[Hata] {safe_err}")
                 with self._lock:
-                    self._progress["status"] = str(exc)
+                    self._progress["status"] = safe_err
                     self._progress["badge"] = "HATA"
-                self._emit("error", message=str(exc))
+                self._emit("error", message=safe_err)
+            finally:
+                _release_lock()
+                with self._lock:
+                    if self._is_running:
+                        self._is_running = False
+                        self._progress["is_running"] = False
 
         self._worker = threading.Thread(target=_run, name="emt-bridge-translate", daemon=True)
         self._worker.start()
@@ -827,8 +882,7 @@ class EMTBridge:
     def toggle_read(self, chapter_id: str) -> str:
         try:
             store = self.session.get_read_status_store()
-            new_val = not bool(store.is_read(chapter_id))
-            store.set_read(chapter_id, new_val)
+            new_val = bool(store.toggle_read(chapter_id))
             return _json_ok(chapter_id=chapter_id, is_read=new_val)
         except Exception as exc:
             return _json_err(str(exc))
@@ -1225,8 +1279,14 @@ class EMTBridge:
     def get_settings_snapshot(self) -> str:
         try:
             settings = self.session.load_user_settings() or {}
-            cfg = self.session.get_config(reload=True)
-            entries = [e for e in getattr(cfg, "api_keys", ()) if getattr(e, "key", "")]
+            secret_err = ""
+            try:
+                cfg = self.session.get_config(reload=True)
+                entries = [e for e in getattr(cfg, "api_keys", ()) if getattr(e, "key", "")]
+            except SecretStorageError as exc:
+                cfg = None
+                entries = []
+                secret_err = str(exc)
             masked_keys = []
             for idx, entry in enumerate(entries, start=1):
                 k = str(entry.key)
@@ -1242,6 +1302,7 @@ class EMTBridge:
             interval_hours = int(settings.get("update_check_interval_hours", 0) or 0)
             return _json_ok(
                 version=__version__,
+                secret_storage_error=secret_err,
                 ui_theme=str(settings.get("ui_theme") or "emilia"),
                 ui_reader_theme=str(settings.get("ui_reader_theme") or "same"),
                 ui_reader_font_size=int(settings.get("ui_reader_font_size") or 16),
@@ -1275,8 +1336,11 @@ class EMTBridge:
             incoming = [p.strip() for p in raw_parts if p.strip()]
             if not incoming:
                 return _json_err("API anahtarı boş olamaz.", code="invalid")
-            cfg = self.session.get_config(reload=True)
-            existing = list(self._all_api_keys(cfg))
+            try:
+                cfg = self.session.get_config(reload=True)
+                existing = list(self._all_api_keys(cfg))
+            except SecretStorageError:
+                existing = []
             merged = list(existing)
             added = 0
             for item in incoming:
@@ -1294,8 +1358,14 @@ class EMTBridge:
 
     def delete_api_key(self, index: int) -> str:
         try:
-            cfg = self.session.get_config(reload=True)
-            keys = list(self._all_api_keys(cfg))
+            try:
+                cfg = self.session.get_config(reload=True)
+                keys = list(self._all_api_keys(cfg))
+            except SecretStorageError:
+                ok = bool(self.session.clear_user_api_keys())
+                if not ok:
+                    return _json_err("Bozuk API anahtarı dosyası temizlenemedi.", code="clear_failed")
+                return self.get_settings_snapshot()
             idx = int(index)
             if idx < 0 or idx >= len(keys):
                 return _json_err("Geçersiz anahtar sırası.", code="invalid_index")
@@ -1305,7 +1375,9 @@ class EMTBridge:
                 if not ok:
                     return _json_err("API anahtarı güncellenemedi.", code="save_failed")
             else:
-                self.session.clear_user_api_keys()
+                ok = bool(self.session.clear_user_api_keys())
+                if not ok:
+                    return _json_err("API anahtarı silinemedi.", code="clear_failed")
             return self.get_settings_snapshot()
         except Exception as exc:
             return _json_err(str(exc))
@@ -1441,14 +1513,25 @@ class EMTBridge:
         except Exception as exc:
             return _json_err(str(exc))
 
+    def ack_new_chapter_notifications(self) -> str:
+        try:
+            tracker = ReleaseTracker(self._root)
+            pending_before = len(tracker.pending())
+            delivered = bool(tracker.deliver(lambda _title, _body: True))
+            return _json_ok(acked=pending_before if delivered else 0)
+        except Exception as exc:
+            return _json_err(str(exc))
+
     def check_app_update_now(self, force: bool = True) -> str:
         try:
             mgr = self.session.get_app_update_manager()
             res = mgr.check_for_update(__version__, force=bool(force))
             if res is None:
-                return _json_ok(has_update=False, current_version=__version__)
+                return _json_ok(has_update=False, dismissed=False, current_version=__version__)
             err = str(getattr(res, "error", "") or "").strip()
-            has_upd = bool(getattr(res, "update_available", False))
+            raw_has_upd = bool(getattr(res, "update_available", False))
+            is_dismissed = bool(getattr(res, "dismissed", False))
+            has_upd = bool(raw_has_upd and (bool(force) or not is_dismissed))
             if err and not has_upd:
                 return _json_err(err)
             rel = getattr(res, "release", None)
@@ -1456,6 +1539,7 @@ class EMTBridge:
                 self._last_release_info = rel
             return _json_ok(
                 has_update=has_upd,
+                dismissed=is_dismissed,
                 current_version=__version__,
                 latest_version=str(getattr(rel, "version", "") or getattr(rel, "tag_name", "") or ""),
                 release_url=str(getattr(rel, "html_url", "") or ""),
@@ -1514,8 +1598,75 @@ class EMTBridge:
         except Exception as exc:
             return _json_err(str(exc))
 
+    # ---------------- BACKUP, RESTORE & DIAGNOSTICS ----------------
+
+    def create_backup_archive(self, include_epubs: bool = False) -> str:
+        try:
+            from .backup_manager import create_backup_zip
+            backups_dir = self._root / "backups"
+            backups_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            dest = backups_dir / f"EMT_Backup_v{__version__}_{stamp}.zip"
+            info = create_backup_zip(self._root, dest, include_epubs=bool(include_epubs))
+            # Keep only the latest 3 backup files in app storage to avoid disk bloat.
+            old_files = sorted(backups_dir.glob("EMT_Backup_*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for stale in old_files[3:]:
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+            return _json_ok(**info)
+        except Exception as exc:
+            return _json_err(str(exc))
+
+    def restore_backup_archive(self, zip_path: str) -> str:
+        try:
+            from .backup_manager import restore_backup_zip
+            with self._lock:
+                if self._is_running:
+                    return _json_err("Aktif çeviri sürerken yedek geri yüklenemez.", code="busy")
+            info = restore_backup_zip(self._root, Path(str(zip_path or "")))
+            # Refresh in-memory glossary/TOC/config caches after restore
+            try:
+                self.session.get_config(reload=True)
+            except Exception:
+                pass
+            return _json_ok(**info)
+        except Exception as exc:
+            return _json_err(str(exc))
+
+    def export_diagnostics_report(self, device_info_json: str = "") -> str:
+        try:
+            from .backup_manager import build_diagnostics_text
+            device_info: Dict[str, Any] = {}
+            if str(device_info_json or "").strip():
+                try:
+                    parsed = json.loads(device_info_json)
+                    if isinstance(parsed, dict):
+                        device_info = parsed
+                except Exception:
+                    pass
+            settings = self.session.load_user_settings() or {}
+            safe_settings = {
+                k: v for k, v in settings.items()
+                if "key" not in str(k).lower() and "secret" not in str(k).lower() and "token" not in str(k).lower()
+            }
+            text = build_diagnostics_text(
+                self._root,
+                device_info=device_info,
+                settings_summary=safe_settings,
+            )
+            return _json_ok(text=text, length=len(text))
+        except Exception as exc:
+            return _json_err(str(exc))
+
     def close(self):
         self._cancel_event.set()
+        with self._lock:
+            self._event_cb = None
+            worker = self._worker
+        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+            worker.join(timeout=1.5)
         try:
             self.session.unregister_ui_callback(self._append_log)
         except Exception:

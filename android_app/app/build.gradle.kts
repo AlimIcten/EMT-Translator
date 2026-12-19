@@ -43,8 +43,8 @@ android {
         applicationId = "org.emt.emttranslator"
         minSdk = 26
         targetSdk = 35
-        versionCode = 102650200
-        versionName = "2.2.0"
+        versionCode = 102650300
+        versionName = "2.3.0"
 
         ndk {
             abiFilters.clear()
@@ -53,6 +53,13 @@ android {
     }
 
     val userDebugKeystore = File(System.getProperty("user.home"), ".android/debug.keystore")
+    val envKeystorePath = System.getenv("EMT_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    val envKeystoreFile = envKeystorePath?.let { File(it) }?.takeIf { it.isFile }
+    val hasReleaseSigning = envKeystoreFile != null &&
+        !System.getenv("EMT_KEYSTORE_PASSWORD").isNullOrBlank() &&
+        !System.getenv("EMT_KEY_ALIAS").isNullOrBlank() &&
+        !System.getenv("EMT_KEY_PASSWORD").isNullOrBlank()
+
     signingConfigs {
         getByName("debug") {
             if (userDebugKeystore.isFile) {
@@ -60,6 +67,14 @@ android {
                 storePassword = "android"
                 keyAlias = "androiddebugkey"
                 keyPassword = "android"
+            }
+        }
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = envKeystoreFile
+                storePassword = System.getenv("EMT_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("EMT_KEY_ALIAS")
+                keyPassword = System.getenv("EMT_KEY_PASSWORD")
             }
         }
     }
@@ -72,11 +87,25 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             signingConfig = signingConfigs.getByName("debug")
         }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
+    lint {
+        abortOnError = true
+        warningsAsErrors = false
+        checkReleaseBuilds = false
     }
 
     compileOptions {
@@ -108,9 +137,9 @@ chaquopy {
             buildPython(venvPy.absolutePath)
         }
         pip {
-            install("certifi")
-            install("beautifulsoup4")
-            install("soupsieve")
+            install("certifi==2026.11.20")
+            install("beautifulsoup4==4.15.0")
+            install("soupsieve==2.10")
         }
     }
 }
@@ -143,4 +172,7 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

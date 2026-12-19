@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <files-path name="emt_data" path="emt-data/" />
-    <cache-path name="cache" path="." />
+    <!-- Restrict FileProvider strictly to shareable/installable subdirectories; never expose secrets or raw logs -->
+    <files-path name="emt_output" path="emt-data/output/" />
+    <files-path name="emt_updates" path="emt-data/updates/" />
+    <files-path name="emt_illustrations" path="emt-data/illustrations_cache/" />
+    <files-path name="emt_backups" path="emt-data/backups/" />
+    <cache-path name="emt_share" path="emt-share/" />
 </paths>

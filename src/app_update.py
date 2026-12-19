@@ -149,7 +149,7 @@ def validate_github_url(url: str) -> str:
     host = (parsed.hostname or "").lower()
     if parsed.scheme != "https" or not host:
         raise ValueError("Yalnızca HTTPS GitHub bağlantıları desteklenir.")
-    if host not in _ALLOWED_GITHUB_HOSTS and not host.endswith(".githubusercontent.com"):
+    if host not in _ALLOWED_GITHUB_HOSTS:
         raise ValueError(f"Güvenilmeyen güncelleme sunucusu: {host}")
     return text
 
@@ -532,8 +532,14 @@ class AppUpdateManager:
                     sums_raw.decode("utf-8", errors="replace"),
                     target_filename=release.apk_name,
                 )
-            except Exception:
-                expected_sha256 = None
+            except Exception as exc:
+                raise ValueError(
+                    f"SHA256SUMS.txt indirilemedi veya doğrulanamadı ({exc}). Güvenlik gereği kurulum durduruldu."
+                ) from exc
+            if not expected_sha256:
+                raise ValueError(
+                    "SHA256SUMS.txt içinde bu APK için geçerli bir SHA-256 özeti bulunamadı."
+                )
 
         dest_root = Path(dest_dir)
         dest_root.mkdir(parents=True, exist_ok=True)

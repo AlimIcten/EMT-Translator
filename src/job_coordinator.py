@@ -8,6 +8,7 @@ import inspect
 from pathlib import Path
 import time
 
+from .cancellation import combine_cancellation
 from .exceptions import JobBusyError, TranslationCancelledError
 
 try:
@@ -59,7 +60,7 @@ def owned_job(resource, directory):
         @wraps(function)
         async def run(owner, *args, **kwargs):
             bound = signature.bind(owner, *args, **kwargs)
-            cancel = bound.arguments.get("cancel_event", getattr(owner, "cancel_event", None))
+            cancel = combine_cancellation(getattr(owner, "cancel_event", None), bound.arguments.get("cancel_event"))
             services = getattr(owner, "services", None)
             if services is not None:
                 cancel = services.cancellation(cancel)

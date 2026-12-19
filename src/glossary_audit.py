@@ -8,12 +8,21 @@ import threading
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .exceptions import APIBudgetError, APIHTTPError, RateLimitError, TranslationCancelledError
+from .exceptions import (
+    APIBudgetError,
+    APIHTTPError,
+    APIPairUnavailableError,
+    APITransportError,
+    EmptyResponseError,
+    RateLimitError,
+    TranslationCancelledError,
+)
 from .gemini_client import GeminiClient, extract_text
 from .glossary import (
     Glossary,
     _PURE_KATAKANA_RE,
     _normalize_apostrophe,
+    _tr_lower,
     is_valid_glossary_term,
 )
 from .logger import get_logger
@@ -73,9 +82,11 @@ class GlossaryAuditReport:
         }
 
 
-def _parse_audit_response(raw_text: str) -> List[Dict[str, Any]]:
+def _parse_audit_response(raw_text: str, *, strict: bool = False) -> List[Dict[str, Any]]:
     text = (raw_text or "").strip()
     if not text:
+        if strict:
+            raise ValueError("Boş denetim yanıtı")
         return []
     fence = _JSON_FENCE_RE.search(text)
     if fence:
@@ -86,15 +97,21 @@ def _parse_audit_response(raw_text: str) -> List[Dict[str, Any]]:
         start = text.find("{")
         end = text.rfind("}")
         if start == -1 or end <= start:
+            if strict:
+                raise ValueError("Geçersiz denetim JSON yanıtı")
             return []
         try:
             parsed = json.loads(text[start : end + 1])
         except json.JSONDecodeError:
+            if strict:
+                raise ValueError("Geçersiz denetim JSON yanıtı")
             return []
     if isinstance(parsed, dict) and isinstance(parsed.get("items"), list):
         return [x for x in parsed["items"] if isinstance(x, dict)]
     if isinstance(parsed, list):
         return [x for x in parsed if isinstance(x, dict)]
+    if strict:
+        raise ValueError("Beklenmeyen denetim yanıt şeması")
     return []
 
 
@@ -137,7 +154,7 @@ def _run_deterministic_audit(
         base_norm_lower[nk] = (base_k, base_tr)
         base_items.append((base_k, base_tr))
         if _PURE_KATAKANA_RE.fullmatch(base_k):
-            base_katakana_by_tr.setdefault(base_tr.lower(), []).append(base_k)
+            base_katakana_by_tr.setdefault(_tr_lower(base_tr), []).append(base_k)
 
     seen_norm_keys: Dict[str, str] = {}
     det_items: List[AuditItem] = []
@@ -164,9 +181,9 @@ def _run_deterministic_audit(
             continue
 
         # 2. Eski 12-karakter katakana kırpılması
-        if _PURE_KATAKANA_RE.fullmatch(norm_k):
-            full_cands = base_katakana_by_tr.get(v.lower(), ())
-            matched_full = next((fk for fk in full_cands if len(fk) > len(norm_k) and norm_k in fk), None)
+        if _PURE_KATAKANA_RE.fullmatch(norm_k) and len(norm_k) == 12:
+            full_cands = base_katakana_by_tr.get(_tr_lower(v), ())
+            matched_full = next((fk for fk in full_cands if len(fk) > len(norm_k) and fk.startswith(norm_k)), None)
             if matched_full:
                 det_items.append(
                     AuditItem(
@@ -182,7 +199,7 @@ def _run_deterministic_audit(
 
         # 3. Ana sözlükle birebir veya apostrof-normalize tekrar
         base_hit = base_norm_lower.get(low_nk)
-        if base_hit is not None and base_hit[1].strip().lower() == v.lower():
+        if base_hit is not None and _tr_lower(base_hit[1].strip()) == _tr_lower(v):
             det_items.append(
                 AuditItem(
                     key=k,
@@ -241,8 +258,7 @@ async def _call_gemini_audit_batch(
         },
     }
     fallback_payload = {
-        "system_instruction": {"parts": [{"text": _AUDIT_SYSTEM_PROMPT}]},
-        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "contents": [{"role": "user", "parts": [{"text": f"{_AUDIT_SYSTEM_PROMPT}\n\n{user_prompt}"}]}],
         "generationConfig": {"temperature": 0.1},
     }
 
@@ -272,10 +288,18 @@ async def _call_gemini_audit_batch(
                 timeout=90.0,
                 fallback_payload=fallback_payload,
             )
-            return _parse_audit_response(extract_text(raw))
+            return _parse_audit_response(extract_text(raw), strict=True)
         except TranslationCancelledError:
             raise
-        except (RateLimitError, APIBudgetError, APIHTTPError) as exc:
+        except (
+            RateLimitError,
+            APIBudgetError,
+            APIHTTPError,
+            APITransportError,
+            EmptyResponseError,
+            APIPairUnavailableError,
+            ValueError,
+        ) as exc:
             last_exc = exc
             if hasattr(api_mgr, "rotate_key"):
                 try:
@@ -321,28 +345,36 @@ async def audit_user_glossary(
     ai_used = False
     ai_note = ""
 
+    ai_checked_count = 0
     if for_ai:
         has_slots = bool(api_mgr and getattr(api_mgr, "model_configs", None))
         if not has_slots or rate_limiter is None:
             ai_note = "API anahtarı bulunamadığı için yalnızca kural denetimi yapıldı."
         else:
             client = GeminiClient(api_mgr, rate_limiter, post=post)
-            by_id = {int(c["id"]): c for c in for_ai}
             try:
                 for start in range(0, len(for_ai), _AUDIT_BATCH_SIZE):
                     if cancel_event and cancel_event.is_set():
                         raise TranslationCancelledError()
                     batch = for_ai[start : start + _AUDIT_BATCH_SIZE]
-                    verdicts = await _call_gemini_audit_batch(client, api_mgr, batch, cancel_event)
+                    # Her batch kendi yerel 0..N-1 kimlikleriyle gönderilir; çapraz-batch ID karışması imkânsızdır.
+                    local_batch = [dict(c, id=idx) for idx, c in enumerate(batch)]
+                    batch_by_id = {idx: c for idx, c in enumerate(batch)}
+                    verdicts = await _call_gemini_audit_batch(client, api_mgr, local_batch, cancel_event)
                     ai_used = True
+                    ai_checked_count += len(batch)
+                    seen_batch_ids = set()
                     for entry in verdicts:
                         try:
                             item_id = int(entry.get("id"))
                         except (TypeError, ValueError):
                             continue
-                        orig = by_id.get(item_id)
+                        if item_id in seen_batch_ids:
+                            continue
+                        orig = batch_by_id.get(item_id)
                         if orig is None:
                             continue
+                        seen_batch_ids.add(item_id)
                         verdict = str(entry.get("verdict") or "ok").strip().lower()
                         reason = str(entry.get("reason") or "").strip()
                         key = str(orig["key"])
@@ -392,7 +424,11 @@ async def audit_user_glossary(
             seen_keys.add(it.key)
             merged.append(it)
 
-    clean_count = max(0, total_checked - len(merged))
+    if ai_used:
+        ai_flagged = sum(1 for it in merged if it.source == "ai")
+        clean_count = max(0, ai_checked_count - ai_flagged)
+    else:
+        clean_count = max(0, total_checked - len(merged))
     return GlossaryAuditReport(
         total_checked=total_checked,
         clean_count=clean_count,
@@ -423,6 +459,12 @@ def apply_audit_actions(glossary: Glossary, actions: Sequence[Dict[str, Any]]) -
                 skipped += 1
                 continue
 
+            # TOCTOU koruması: denetimden sonra kullanıcı bu terimi elle değiştirdiyse dokunma
+            expected_tr = item.get("current_tr")
+            if expected_tr is not None and str(expected_tr).strip() and staged[key] != str(expected_tr).strip():
+                skipped += 1
+                continue
+
             if action == "delete":
                 del staged[key]
                 deleted += 1
@@ -437,6 +479,9 @@ def apply_audit_actions(glossary: Glossary, actions: Sequence[Dict[str, Any]]) -
                     skipped += 1
                     continue
                 if norm_k != key:
+                    if norm_k in staged:
+                        skipped += 1
+                        continue
                     del staged[key]
                     staged[norm_k] = suggested
                 else:
@@ -445,7 +490,9 @@ def apply_audit_actions(glossary: Glossary, actions: Sequence[Dict[str, Any]]) -
             else:
                 skipped += 1
 
-        if (deleted > 0 or updated > 0) and glossary._save_user_glossary(staged):
+        if deleted > 0 or updated > 0:
+            if not glossary._save_user_glossary(staged):
+                raise OSError("Özel sözlük değişiklikleri diske kaydedilemedi.")
             glossary._publish_user_terms(staged)
 
         return {"deleted": deleted, "updated": updated, "skipped": skipped}

@@ -721,12 +721,16 @@ class IllustrationRepository:
         if cancel_event is not None and cancel_event.is_set():
             return self.get_cached_arc(arc_num)
 
+        partial_failure = bool(to_fetch) and len(fetched_by_vol) < len(to_fetch)
         with self._lock:
             data = self._load_unlocked()
             baseline_max = max(DEFAULT_ARC_VOLUMES)
+            prev_arc = data["arcs"].get(str(arc_num))
+            prev_fetched_at = int(prev_arc.get("fetched_at") or 0) if isinstance(prev_arc, dict) else 0
             data["arcs"][str(arc_num)] = {
                 "volumes": list(volumes),
-                "fetched_at": now,
+                # Kısmi cilt hatasında 7 gün taze sayma; sonraki yenilemede eksik ciltler tekrar denenebilsin.
+                "fetched_at": prev_fetched_at if partial_failure else now,
             }
             if discovered_arcs:
                 valid_arcs = set(DEFAULT_ARC_VOLUMES)

@@ -23,9 +23,14 @@ class StateFile:
 
     def update(self, mutate, cancel_event=None):
         with _settings_write_lock(self.path, cancel_event):
+            existed = self.path.exists()
             data = self._read()
+            before_json = json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True) if existed else None
             result = mutate(data)
             self.validate(data)
+            after_json = json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True)
+            if existed and after_json == before_json:
+                return result
             fd, name = tempfile.mkstemp(prefix='.' + self.path.name, suffix='.tmp', dir=self.path.parent)
             try:
                 with os.fdopen(fd, 'w', encoding='utf-8') as stream:

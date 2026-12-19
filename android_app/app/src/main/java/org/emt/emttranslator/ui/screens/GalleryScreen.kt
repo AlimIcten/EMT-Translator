@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -571,8 +572,9 @@ private fun ZoomableGalleryPage(
     isActivePage: Boolean,
     onScaleChanged: (Float) -> Unit,
 ) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    val latestOnScaleChanged by rememberUpdatedState(onScaleChanged)
+    var scale by remember(model) { mutableFloatStateOf(1f) }
+    var offset by remember(model) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
 
     LaunchedEffect(isActivePage) {
@@ -595,8 +597,13 @@ private fun ZoomableGalleryPage(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onSizeChanged { containerSize = it }
-            .pointerInput(Unit) {
+            .onSizeChanged {
+                containerSize = it
+                if (scale > 1.01f) {
+                    offset = clampOffset(offset, scale)
+                }
+            }
+            .pointerInput(model) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
                         if (scale > 1.05f) {
@@ -613,11 +620,11 @@ private fun ZoomableGalleryPage(
                             scale = newScale
                             offset = clampOffset(rawOffset, newScale)
                         }
-                        onScaleChanged(scale)
+                        latestOnScaleChanged(scale)
                     },
                 )
             }
-            .pointerInput(Unit) {
+            .pointerInput(model) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     do {
@@ -642,7 +649,7 @@ private fun ZoomableGalleryPage(
                             }
                             scale = newScale
                             offset = newOffset
-                            onScaleChanged(scale)
+                            latestOnScaleChanged(scale)
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
                         } else if (pressedCount == 1 && scale > 1.01f) {
                             val panChange = event.calculatePan()

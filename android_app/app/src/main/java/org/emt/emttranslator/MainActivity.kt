@@ -74,8 +74,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.emt.background.UpdateCheckJobService
 import org.emt.emttranslator.bridge.PythonBridge
 import org.emt.emttranslator.state.AppUpdateInfo
 import org.emt.emttranslator.state.EMTViewModel
@@ -94,6 +98,7 @@ import org.emt.emttranslator.ui.theme.LocalEMTColors
 import org.emt.emttranslator.ui.theme.PlusJakartaSans
 import org.emt.emttranslator.ui.theme.paletteForId
 import java.io.File
+import java.security.MessageDigest
 
 private sealed interface OverlayRoute {
     data object None : OverlayRoute
@@ -113,15 +118,72 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            try {
-                val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
-                if (raw.isNotBlank()) {
-                    viewModel.importGlossaryJson(raw)
-                } else {
-                    viewModel.showMessage("Seçilen dosya boş.")
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                    withContext(Dispatchers.Main) {
+                        if (raw.isNotBlank()) {
+                            viewModel.importGlossaryJson(raw)
+                        } else {
+                            viewModel.showMessage("Seçilen dosya boş.")
+                        }
+                    }
+                } catch (_: Exception) {
+                    withContext(Dispatchers.Main) {
+                        viewModel.showMessage("Sözlük dosyası okunamadı.")
+                    }
                 }
-            } catch (_: Exception) {
-                viewModel.showMessage("Sözlük dosyası okunamadı.")
+            }
+        }
+    }
+
+    private val restoreBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val restoreDir = File(cacheDir, "emt-restore").apply { mkdirs() }
+                val dest = File(restoreDir, "restore_incoming_${System.currentTimeMillis()}.zip")
+                var handedOff = false
+                try {
+                    val maxBytes = 128L * 1024L * 1024L
+                    val copiedOk = contentResolver.openInputStream(uri)?.use { inp ->
+                        dest.outputStream().use { out ->
+                            val buf = ByteArray(65536)
+                            var total = 0L
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                total += n
+                                if (total > maxBytes) {
+                                    throw IllegalArgumentException("Yedek dosyası 128 MB sınırını aşıyor.")
+                                }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                        true
+                    } ?: false
+                    if (!copiedOk) {
+                        withContext(Dispatchers.Main) { viewModel.showMessage("Yedek dosyası okunamadı.") }
+                        return@launch
+                    }
+                    handedOff = true
+                    withContext(Dispatchers.Main) {
+                        viewModel.restoreBackup(dest.absolutePath) {
+                            dest.delete()
+                        }
+                    }
+                } catch (e: IllegalArgumentException) {
+                    withContext(Dispatchers.Main) {
+                        viewModel.showMessage(e.message ?: "Yedek dosyası geçersiz.")
+                    }
+                } catch (_: Exception) {
+                    withContext(Dispatchers.Main) { viewModel.showMessage("Yedek dosyası açılamadı.") }
+                } finally {
+                    if (!handedOff) {
+                        dest.delete()
+                    }
+                }
             }
         }
     }
@@ -185,6 +247,10 @@ class MainActivity : ComponentActivity() {
                     onIsBatteryOptimizationExempt = { isBatteryOptimizationExempt() },
                     onInstallApk = { apkPath -> installApkFile(apkPath) },
                     onOpenUrl = { url -> openExternalUrl(url) },
+                    onMinimizeApp = { moveTaskToBack(true) },
+                    onRequestRestoreBackup = { restoreBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                    onShareDiagnosticsText = { text -> exportDiagnosticsToShare(text) },
+                    deviceInfoJson = buildDeviceInfoJson(),
                 )
             }
         }
@@ -241,6 +307,8 @@ class MainActivity : ComponentActivity() {
             val title = when {
                 mime.startsWith("image/") -> "Görseli Paylaş"
                 mime == "application/json" -> "Sözlüğü Paylaş"
+                mime == "application/zip" -> "Yedeği Paylaş"
+                mime == "text/plain" -> "Tanılama Raporunu Paylaş"
                 else -> "EPUB Paylaş"
             }
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -259,53 +327,87 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveImageToGallery(path: String, title: String) {
-        try {
-            val f = File(path)
-            if (!f.isFile) {
-                viewModel.showMessage("Görsel dosyası bulunamadı.")
-                return
-            }
-            val ext = f.extension.lowercase().ifBlank { "jpg" }
-            val mime = if (ext == "png") "image/png" else "image/jpeg"
-            val safeName = title.replace(Regex("[^a-zA-Z0-9._-]+"), "_").take(50).ifBlank { "ReZero_Illust" }
-            val fileName = "${safeName}_${System.currentTimeMillis() % 10000}.$ext"
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, mime)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/EMT_Translator")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val f = File(path)
+                if (!f.isFile) {
+                    withContext(Dispatchers.Main) { viewModel.showMessage("Görsel dosyası bulunamadı.") }
+                    return@launch
                 }
+                val ext = f.extension.lowercase().ifBlank { "jpg" }
+                val mime = if (ext == "png") "image/png" else "image/jpeg"
+                val safeName = title.replace(Regex("[^a-zA-Z0-9._-]+"), "_").take(50).ifBlank { "ReZero_Illust" }
+                val fileName = "${safeName}_${System.currentTimeMillis() % 10000}.$ext"
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/EMT_Translator")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                }
+                val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                if (uri == null) {
+                    withContext(Dispatchers.Main) { viewModel.showMessage("Görsel galeriye kaydedilemedi.") }
+                    return@launch
+                }
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    f.inputStream().use { inp -> inp.copyTo(out) }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    contentResolver.update(uri, values, null, null)
+                }
+                withContext(Dispatchers.Main) {
+                    viewModel.showMessage("Görsel Pictures/EMT_Translator klasörüne kaydedildi")
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) { viewModel.showMessage("Görsel kaydedilemedi.") }
             }
-            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            if (uri == null) {
-                viewModel.showMessage("Görsel galeriye kaydedilemedi.")
-                return
-            }
-            contentResolver.openOutputStream(uri)?.use { out ->
-                f.inputStream().use { inp -> inp.copyTo(out) }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                contentResolver.update(uri, values, null, null)
-            }
-            viewModel.showMessage("Görsel Pictures/EMT_Translator klasörüne kaydedildi")
-        } catch (_: Exception) {
-            viewModel.showMessage("Görsel kaydedilemedi.")
         }
     }
 
     private fun exportGlossaryJsonToShare(jsonText: String, count: Int) {
-        try {
-            val out = File(cacheDir, "emt_user_glossary.json")
-            out.writeText(jsonText, Charsets.UTF_8)
-            viewModel.showMessage("$count özel terim dışa aktarılıyor…")
-            shareLocalFile(out.absolutePath)
-        } catch (_: Exception) {
-            viewModel.showMessage("Sözlük dışa aktarılamadı.")
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val shareDir = File(cacheDir, "emt-share").apply { mkdirs() }
+                val out = File(shareDir, "emt_user_glossary.json")
+                out.writeText(jsonText, Charsets.UTF_8)
+                withContext(Dispatchers.Main) {
+                    viewModel.showMessage("$count özel terim dışa aktarılıyor…")
+                    shareLocalFile(out.absolutePath)
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) { viewModel.showMessage("Sözlük dışa aktarılamadı.") }
+            }
         }
     }
+
+    private fun exportDiagnosticsToShare(text: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val shareDir = File(cacheDir, "emt-share").apply { mkdirs() }
+                val out = File(shareDir, "emt_diagnostics.txt")
+                out.writeText(text, Charsets.UTF_8)
+                withContext(Dispatchers.Main) {
+                    viewModel.showMessage("Tanılama raporu paylaşılıyor…")
+                    shareLocalFile(out.absolutePath)
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) { viewModel.showMessage("Tanılama raporu paylaşılamadı.") }
+            }
+        }
+    }
+
+    private fun buildDeviceInfoJson(): String = org.json.JSONObject().apply {
+        put("app_version", BuildConfig.VERSION_NAME)
+        put("version_code", BuildConfig.VERSION_CODE)
+        put("android_sdk", Build.VERSION.SDK_INT)
+        put("android_release", Build.VERSION.RELEASE)
+        put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
+        put("abis", Build.SUPPORTED_ABIS.joinToString(", "))
+    }.toString()
 
     private fun copyToClipboard(label: String, text: String) {
         try {
@@ -323,14 +425,14 @@ class MainActivity : ComponentActivity() {
         name.endsWith(".jpg", true) || name.endsWith(".jpeg", true) -> "image/jpeg"
         name.endsWith(".webp", true) -> "image/webp"
         name.endsWith(".json", true) -> "application/json"
+        name.endsWith(".zip", true) -> "application/zip"
+        name.endsWith(".txt", true) -> "text/plain"
         else -> "*/*"
     }
 
     private fun scheduleUpdateCheckJob(hours: Int) {
         try {
-            val cls = Class.forName("org.emt.background.UpdateCheckJobService")
-            val method = cls.getMethod("schedule", Context::class.java, Long::class.javaPrimitiveType)
-            method.invoke(null, this, hours.toLong() * 3600_000L)
+            UpdateCheckJobService.schedule(this, hours.toLong() * 3600_000L)
         } catch (_: Exception) {
         }
     }
@@ -359,11 +461,75 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun extractSigningDigests(info: android.content.pm.PackageInfo?): Set<String> {
+        if (info == null) return emptySet()
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners ?: info.signingInfo?.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        } ?: return emptySet()
+        val md = MessageDigest.getInstance("SHA-256")
+        return sigs.map { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    private fun verifyUpdateApkMatchesApp(apkFile: File): String? {
+        return try {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(flags.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            } ?: return "APK paketi geçersiz veya okunamadı."
+            if (archiveInfo.packageName != packageName) {
+                return "APK paket kimliği uyuşmuyor (${archiveInfo.packageName})."
+            }
+            val currentInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, flags)
+            }
+            val archiveVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) archiveInfo.longVersionCode else @Suppress("DEPRECATION") archiveInfo.versionCode.toLong()
+            val currentVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) currentInfo.longVersionCode else @Suppress("DEPRECATION") currentInfo.versionCode.toLong()
+            if (archiveVersion <= currentVersion) {
+                return "İndirilen APK mevcut sürümden daha yeni değil."
+            }
+            val archiveDigests = extractSigningDigests(archiveInfo)
+            val currentDigests = extractSigningDigests(currentInfo)
+            if (currentDigests.isEmpty() || archiveDigests.isEmpty()) {
+                return "APK imzası doğrulanamadı; kurulum güvenlik nedeniyle engellendi."
+            }
+            if (archiveDigests.intersect(currentDigests).isEmpty()) {
+                return "APK imzası mevcut uygulama ile uyuşmuyor; kurulum engellendi."
+            }
+            null
+        } catch (_: Exception) {
+            "APK doğrulaması sırasında hata oluştu; kurulum güvenlik nedeniyle engellendi."
+        }
+    }
+
     private fun installApkFile(apkPath: String) {
         try {
             val f = File(apkPath)
             if (!f.isFile) {
                 viewModel.showMessage("APK dosyası bulunamadı.")
+                return
+            }
+            val verifyError = verifyUpdateApkMatchesApp(f)
+            if (verifyError != null) {
+                viewModel.showMessage(verifyError)
                 return
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
@@ -389,7 +555,12 @@ class MainActivity : ComponentActivity() {
 
     private fun openExternalUrl(url: String) {
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            val uri = Uri.parse(url)
+            if (uri.scheme?.lowercase() != "https") {
+                viewModel.showMessage("Yalnızca güvenli (HTTPS) bağlantılar açılabilir.")
+                return
+            }
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (_: Exception) {
             viewModel.showMessage("Bağlantı açılamadı.")
         }
@@ -413,6 +584,10 @@ private fun EMTAppShell(
     onIsBatteryOptimizationExempt: () -> Boolean,
     onInstallApk: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onMinimizeApp: () -> Unit,
+    onRequestRestoreBackup: () -> Unit,
+    onShareDiagnosticsText: (String) -> Unit,
+    deviceInfoJson: String,
 ) {
     val c = LocalEMTColors.current
     val scope = rememberCoroutineScope()
@@ -421,7 +596,9 @@ private fun EMTAppShell(
         derivedStateOf { MainTab.entries[pagerState.currentPage.coerceIn(0, MainTab.entries.lastIndex)] }
     }
     val snackbarHostState = remember { SnackbarHostState() }
-    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val density = LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    val imeVisible by remember { derivedStateOf { imeInsets.getBottom(density) > 0 } }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(activeTab, vm.isBootstrapped) {
@@ -448,10 +625,10 @@ private fun EMTAppShell(
             vm.progress.isRunning -> {
                 val now = System.currentTimeMillis()
                 if (now - lastBackPressMs < 2500L) {
-                    // Let next back exit or minimize
+                    onMinimizeApp()
                 } else {
                     lastBackPressMs = now
-                    vm.showMessage("Çeviri sürüyor — arka planda devam edecektir.")
+                    vm.showMessage("Çeviri sürüyor — arka plana atmak için tekrar Geri'ye basın.")
                 }
             }
         }
@@ -599,7 +776,12 @@ private fun EMTAppShell(
                 onScheduleUpdateCheck = onScheduleUpdateCheck,
                 onRequestBatteryOptimization = onRequestBatteryOptimization,
                 onIsBatteryOptimizationExempt = onIsBatteryOptimizationExempt,
+                onEnsureNotificationPermission = onEnsureNotificationPermission,
                 onOpenUrl = onOpenUrl,
+                onShareFile = onShareFile,
+                onRequestRestoreBackup = onRequestRestoreBackup,
+                onShareDiagnosticsText = onShareDiagnosticsText,
+                deviceInfoJson = deviceInfoJson,
             )
             is OverlayRoute.Reader -> ReaderScreen(
                 vm = vm,

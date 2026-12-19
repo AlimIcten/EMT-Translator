@@ -586,47 +586,6 @@ class IntegrationFixtures(IsolatedFixtures):
             self.assertTrue(save_android_secret(self.root, 'fake')); self.assertEqual(load_android_secret(self.root), 'fake')
         self.assertTrue((self.root / 'gemini_api_key.enc').read_text().startswith('ENC:'))
 
-    def test_service_always_stops(self):
-        from service.main import run_ephemeral_check_service
-        bg = Mock(); bg.is_scheduled_update_check.return_value = False; bg.schedule_update_check_alarm.side_effect = RuntimeError('alarm')
-        with patch('service.main.get_background_manager', return_value=bg), patch('service.main.load_user_settings', return_value={'update_check_interval_hours': 6}), patch('service.main.check_for_new_chapters', side_effect=RuntimeError('offline')):
-            with self.assertRaises(RuntimeError): run_ephemeral_check_service()
-        bg.stop_ephemeral_service.assert_called_once()
-
-    def test_job_service_does_not_replace_running_job_or_start_when_disabled(self):
-        from service.main import run_ephemeral_check_service
-        for hours in (0, 6):
-            with self.subTest(hours=hours):
-                bg = Mock()
-                bg.is_scheduled_update_check.return_value = True
-                result = SimpleNamespace(has_new_wct=False, has_new_syosetu=False, catalog_warnings=())
-                with patch('service.main.get_background_manager', return_value=bg), \
-                        patch('service.main.load_user_settings', return_value={'update_check_interval_hours': hours}), \
-                        patch('service.main.check_for_new_chapters', return_value=result) as check:
-                    run_ephemeral_check_service()
-                self.assertEqual(check.call_count, int(hours > 0))
-                bg.schedule_update_check_alarm.assert_not_called()
-                bg.stop_ephemeral_service.assert_called_once()
-
-    def test_legacy_check_respects_tracking_disabled_while_work_was_running(self):
-        from service.main import run_ephemeral_check_service
-        bg = Mock()
-        bg.is_scheduled_update_check.return_value = False
-        result = SimpleNamespace(has_new_wct=False, has_new_syosetu=False, catalog_warnings=())
-        with patch('service.main.get_background_manager', return_value=bg), \
-                patch('service.main.load_user_settings', side_effect=[{'update_check_interval_hours': 6}, {'update_check_interval_hours': 0}]), \
-                patch('service.main.check_for_new_chapters', return_value=result):
-            run_ephemeral_check_service()
-        bg.schedule_update_check_alarm.assert_called_once_with(0)
-        bg.stop_ephemeral_service.assert_called_once()
-
-    def test_service_invalid_interval(self):
-        from service.main import run_ephemeral_check_service
-        bg = Mock()
-        with patch('service.main.get_background_manager', return_value=bg), patch('service.main.load_user_settings', return_value={'update_check_interval_hours': 'broken'}), patch('service.main.check_for_new_chapters', return_value=SimpleNamespace(has_new_wct=False, has_new_syosetu=False)):
-            run_ephemeral_check_service()
-        bg.stop_ephemeral_service.assert_called_once(); bg.schedule_update_check_alarm.assert_not_called()
-
 
 class DataIntegrityTests(IsolatedFixtures):
     def test_index_detects_external_rewrite_same_filename(self):

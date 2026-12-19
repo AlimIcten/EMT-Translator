@@ -482,7 +482,11 @@ class TranslationPipeline:
     ) -> Chapter:
         active_source = requested_source.lower()
 
-        rel_key = normalize_chapter_key(relative_index) if str(relative_index) != "" else ""
+        rel_key = (
+            normalize_chapter_key(relative_index)
+            if relative_index is not None and str(relative_index).strip() != ""
+            else ""
+        )
         if active_source == "wct" and arc_number > 0 and rel_key:
             try:
                 async with WCTScraper(
@@ -518,7 +522,7 @@ class TranslationPipeline:
             numeric_keys = [ChapterKey.parse(c.chapter_key).number for c in chapters_in_arc
                             if c.chapter_key and not ChapterKey.parse(c.chapter_key).suffix]
             max_ch = max(numeric_keys) if numeric_keys else len(chapters_in_arc)
-            if max_ch > 0 and ChapterKey.parse(rel_key).number > max_ch:
+            if max_ch > 0 and rel_key and ChapterKey.parse(rel_key).number > max_ch:
                 raise SourceNotAvailableError(
                     "syosetu",
                     f"Arc {arc_number} için henüz {relative_index}. bölüm yayınlanmamış! (Son çıkan: Bölüm {max_ch})"
@@ -679,9 +683,12 @@ class TranslationPipeline:
                 return False
 
         if _compute_contiguous_index(state) < state.total_paragraphs:
-            from .resume import record_translation_work
-            root = self.services.paths[1] if self.services is not None else get_platform_paths()[1]
-            record_translation_work(state, root)
+            try:
+                from .resume import record_translation_work
+                root = self.services.paths[1] if self.services is not None else get_platform_paths()[1]
+                record_translation_work(state, root)
+            except Exception as exc:
+                self.logger.warning("Devam imleci güncellenemedi (çeviri devam ediyor): %s", exc)
         self._ensure_translator()
 
         # 3. Arc Başlığı Çevirisi
@@ -915,6 +922,7 @@ class TranslationPipeline:
 
         return self._finish_outputs(state, relative_index)
 
+    @owned_job("chapter-translation", lambda self: self.checkpoint.checkpoint_dir)
     async def translate_arc_range(
         self,
         arc_number: int,

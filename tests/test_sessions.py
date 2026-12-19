@@ -244,27 +244,3 @@ class SessionTests(unittest.TestCase):
                 self.a.close()
                 with self.assertRaises(TranslationCancelledError): await asyncio.wait_for(task, 1)
         asyncio.run(run())
-
-    def test_background_service_uses_injected_session_and_stops_on_failure(self):
-        from service.main import run_ephemeral_check_service
-        background = Mock()
-        background.is_scheduled_update_check.return_value = False
-        self.a._background = background
-        self.assertTrue(self.a.save_user_setting('update_check_interval_hours', 6))
-        with patch.object(self.a, 'check_for_new_chapters', side_effect=RuntimeError('fixture')), \
-                patch('service.main.load_user_settings', side_effect=AssertionError('global settings')), \
-                patch('service.main.get_background_manager', side_effect=AssertionError('global background')):
-            run_ephemeral_check_service(services=self.a)
-        background.stop_ephemeral_service.assert_called_once()
-        background.schedule_update_check_alarm.assert_called_once_with(6)
-        self.assertEqual(self.b.load_user_settings(), {})
-
-    def test_service_initialization_failure_still_stops_without_api_retry(self):
-        from service.main import main
-        background = Mock()
-        with patch('src.session.AppSession.from_platform', side_effect=RuntimeError('storage fixture')), \
-                patch('service.main.get_background_manager', return_value=background), \
-                patch('service.main.check_for_new_chapters') as check:
-            main()
-        check.assert_not_called()
-        background.stop_ephemeral_service.assert_called_once()

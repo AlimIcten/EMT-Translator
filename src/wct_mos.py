@@ -386,7 +386,7 @@ def parse_wct_mos_html(raw_html: str) -> List[MoSEntry]:
             continue
 
         jp_idx = next((i for i, h in enumerate(headers) if "japanese" in h or h == "jp"), None)
-        en_idx = next((i for i, h in enumerate(headers) if "english" in h or "tl" in h), None)
+        en_idx = next((i for i, h in enumerate(headers) if "english" in h or re.search(r"\btl\b", h)), None)
         if jp_idx is None or en_idx is None:
             continue
         used_idx = next((i for i, h in enumerate(headers) if "used" in h or "character" in h), None)
@@ -438,7 +438,13 @@ def fetch_wct_mos_html(
             resp_etag = ""
             if resp_headers is not None:
                 resp_etag = str(resp_headers.get("ETag") or resp_headers.get("etag") or "").strip()
-            html_text = resp.read().decode("utf-8", errors="replace")
+            try:
+                raw_bytes = resp.read(8 * 1024 * 1024 + 1)
+            except TypeError:
+                raw_bytes = resp.read()
+            if len(raw_bytes) > 8 * 1024 * 1024:
+                raise OverflowError("WCT MoS yanıtı boyut sınırını (8 MB) aştı.")
+            html_text = raw_bytes.decode("utf-8", errors="replace")
             return html_text, resp_etag, False
     except urllib_error.HTTPError as exc:
         if exc.code == 304:

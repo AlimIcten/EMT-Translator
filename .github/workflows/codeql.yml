@@ -23,19 +23,41 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [python, actions]
+        include:
+          - language: python
+            build-mode: none
+          - language: actions
+            build-mode: none
+          - language: java-kotlin
+            build-mode: manual
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up JDK 17 (Kotlin/Java)
+        if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Set up Python 3.10 (Chaquopy build)
+        if: matrix.language == 'java-kotlin'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.10.21'
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
-          build-mode: none
+          build-mode: ${{ matrix.build-mode }}
           config: |
             paths-ignore:
               - libs
               - tests
+      - name: Compile Android Kotlin/Java sources for CodeQL
+        if: matrix.language == 'java-kotlin'
+        working-directory: android_app
+        run: ./gradlew :app:compileDebugKotlin :app:compileDebugJavaWithJavac -PemtAbi=arm64-v8a --no-daemon
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:${{ matrix.language }}

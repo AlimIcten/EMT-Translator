@@ -439,8 +439,12 @@ def _collect_existing_keys_lower(glossary) -> Set[str]:
     return keys
 
 
-def _parse_ai_json_items(raw_text: str) -> List[Dict[str, object]]:
+def _parse_ai_json_items(raw_text: str, *, strict: bool = False) -> List[Dict[str, object]]:
     cleaned = (raw_text or "").strip()
+    if not cleaned:
+        if strict:
+            raise ValueError("Boş AI JSON yanıtı")
+        return []
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
         cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -449,15 +453,21 @@ def _parse_ai_json_items(raw_text: str) -> List[Dict[str, object]]:
     except json.JSONDecodeError:
         match = re.search(r"\{.*\}", cleaned, re.S)
         if not match:
+            if strict:
+                raise ValueError("Geçersiz AI JSON yanıtı")
             return []
         try:
             parsed = json.loads(match.group(0))
         except json.JSONDecodeError:
+            if strict:
+                raise ValueError("Geçersiz AI JSON yanıtı")
             return []
     if isinstance(parsed, dict) and isinstance(parsed.get("items"), list):
         return [item for item in parsed["items"] if isinstance(item, dict)]
     if isinstance(parsed, list):
         return [item for item in parsed if isinstance(item, dict)]
+    if strict:
+        raise ValueError("Beklenmeyen AI JSON yanıt şeması")
     return []
 
 
@@ -633,6 +643,8 @@ class GlossarySyncManager:
         scanned_syosetu_chapters = 0
         skipped_ai_reason = ""
 
+        initial_mos_etag = mos_etag
+        initial_mos_hash = mos_hash
         mos_conflicts: List[Dict[str, object]] = []
         mos_missing: List[Dict[str, object]] = []
 
@@ -778,16 +790,24 @@ class GlossarySyncManager:
 
         wct_candidates = _aggregate_chapter_candidates(wct_per_chapter_cands, "en")
         syo_candidates = _aggregate_chapter_candidates(syo_per_chapter_cands, "jp")
-        chapter_candidates = (wct_candidates + syo_candidates)[:_MAX_AI_CHAPTER_CANDIDATES]
+        # WCT ve Syosetu adaylarına dengeli kota ayır; biri tavanı aşsa bile diğeri tamamen kesilmesin.
+        half_cap = _MAX_AI_CHAPTER_CANDIDATES // 2
+        wct_take = min(len(wct_candidates), half_cap + max(0, half_cap - len(syo_candidates)))
+        syo_take = min(len(syo_candidates), _MAX_AI_CHAPTER_CANDIDATES - wct_take)
+        chapter_candidates = wct_candidates[:wct_take] + syo_candidates[:syo_take]
 
         # ---------- STEP 3: Gemini AI Decision & Conflict Resolution ----------
         ai_items: List[Dict[str, object]] = []
         next_id = 0
+        user_override_keys_lower = {str(k).strip().lower() for k in getattr(glossary, "user_custom_terms", {})}
 
         for conflict in mos_conflicts:
             jp_k = str(conflict.get("jp") or "").strip()
             en_k = str(conflict.get("en") or "").strip()
             if not jp_k or not en_k:
+                continue
+            # Kullanıcının bilinçli olarak özel sözlüğe yazdığı terimleri arka planda onaysız ezme.
+            if jp_k.lower() in user_override_keys_lower or en_k.lower() in user_override_keys_lower:
                 continue
             ai_items.append({
                 "id": next_id,
@@ -873,6 +893,13 @@ class GlossarySyncManager:
         elif pending_syosetu_cursor is not None:
             if ai_succeeded or not syo_candidates:
                 syosetu_cursor = pending_syosetu_cursor
+
+        # API anahtarı varken AI adımı hata verdiyse mos_etag/hash'i ileri alma
+        # (aksi halde sonraki çalışmada 304 Not Modified dönüp bekleyen MoS çakışma/eksikleri atlanır).
+        # API anahtarı hiç yoksa sıfır-kotalı MoS tekrar indirmemek için ETag korunur.
+        if (mos_conflicts or mos_missing) and not ai_succeeded and not skipped_ai_reason:
+            mos_etag = initial_mos_etag
+            mos_hash = initial_mos_hash
 
         # Note: if unvetted chapter work existed and AI didn't run, ensure cursors did not advance
         if has_unvetted_chapter_work and not ai_succeeded:
@@ -1128,16 +1155,17 @@ class GlossarySyncManager:
         else:
             client = GeminiClient(api_mgr, limiter, post=getattr(self.session, "post_json", None))
 
-        by_id: Dict[int, Dict[str, object]] = {int(item["id"]): item for item in ai_items}
-        new_term_pairs: List[Tuple[str, str]] = []
-        conflict_pairs: List[Tuple[str, str]] = []
-        resolved_conflict_ids: Set[int] = set()
+        added_count = 0
+        resolved_count = 0
 
         for start in range(0, len(ai_items), _AI_BATCH_SIZE):
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError()
             batch = ai_items[start : start + _AI_BATCH_SIZE]
-            user_prompt = json.dumps(batch, ensure_ascii=False)
+            # Her batch yerel 0..N-1 kimlikleriyle gönderilir; çapraz-batch ID karışması önlenir.
+            local_batch = [dict(item, id=idx) for idx, item in enumerate(batch)]
+            batch_by_id: Dict[int, Dict[str, object]] = {idx: item for idx, item in enumerate(batch)}
+            user_prompt = json.dumps(local_batch, ensure_ascii=False)
             payload = {
                 "system_instruction": {"parts": [{"text": _AI_SYSTEM_PROMPT}]},
                 "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
@@ -1147,8 +1175,7 @@ class GlossarySyncManager:
                 },
             }
             fallback_payload = {
-                "system_instruction": {"parts": [{"text": _AI_SYSTEM_PROMPT}]},
-                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "contents": [{"role": "user", "parts": [{"text": f"{_AI_SYSTEM_PROMPT}\n\n{user_prompt}"}]}],
                 "generationConfig": {"temperature": 0.1},
             }
 
@@ -1160,7 +1187,12 @@ class GlossarySyncManager:
                 cancel_event=cancel_event,
             )
             response_text = extract_text(raw_response)
-            decisions = _parse_ai_json_items(response_text)
+            decisions = _parse_ai_json_items(response_text, strict=True)
+
+            batch_new_pairs: List[Tuple[str, str]] = []
+            batch_conflict_pairs: List[Tuple[str, str]] = []
+            batch_resolved_ids: Set[int] = set()
+            seen_batch_ids: Set[int] = set()
 
             for dec in decisions:
                 if dec.get("keep") is not True:
@@ -1174,9 +1206,12 @@ class GlossarySyncManager:
                     item_id = int(dec.get("id"))
                 except (TypeError, ValueError):
                     continue
-                orig = by_id.get(item_id)
+                if item_id in seen_batch_ids:
+                    continue
+                orig = batch_by_id.get(item_id)
                 if orig is None:
                     continue
+                seen_batch_ids.add(item_id)
 
                 item_type = str(orig.get("type") or "")
                 if item_type == "conflict":
@@ -1184,33 +1219,29 @@ class GlossarySyncManager:
                     en_k = str(orig.get("en") or "").strip()
                     pair_valid = False
                     if jp_k and is_valid_glossary_term(jp_k, tr, strict_auto=False):
-                        conflict_pairs.append((jp_k, tr))
+                        batch_conflict_pairs.append((jp_k, tr))
                         pair_valid = True
                     if en_k and is_valid_glossary_term(en_k, tr, strict_auto=False):
-                        conflict_pairs.append((en_k, tr))
+                        batch_conflict_pairs.append((en_k, tr))
                         pair_valid = True
                     if pair_valid:
-                        resolved_conflict_ids.add(item_id)
+                        batch_resolved_ids.add(item_id)
                 else:
                     jp_k = str(orig.get("jp") or "").strip()
                     en_k = str(orig.get("en") or "").strip()
                     if jp_k and is_valid_glossary_term(jp_k, tr, strict_auto=True):
-                        new_term_pairs.append((jp_k, tr))
+                        batch_new_pairs.append((jp_k, tr))
                     if en_k and is_valid_glossary_term(en_k, tr, strict_auto=True):
-                        new_term_pairs.append((en_k, tr))
+                        batch_new_pairs.append((en_k, tr))
 
-        added_count = 0
-        if new_term_pairs:
-            saved_new = glossary.add_user_terms(new_term_pairs, strict_auto=True)
-            added_count += len(saved_new)
-
-        resolved_count = 0
-        if conflict_pairs:
-            # Already validated with strict_auto=True above; strict_auto=False allows overwriting
-            # conflicting built-in/user entries so JP and EN converge to the canonical Turkish term.
-            saved_conflicts = glossary.add_user_terms(conflict_pairs, strict_auto=False)
-            if saved_conflicts:
-                resolved_count = len(resolved_conflict_ids)
+            # Her batch'i artımlı kaydet; sonraki batch'te kota biterse önceki kazançlar korunur.
+            if batch_new_pairs:
+                saved_new = glossary.add_user_terms(batch_new_pairs, strict_auto=True)
+                added_count += len(saved_new)
+            if batch_conflict_pairs:
+                saved_conflicts = glossary.add_user_terms(batch_conflict_pairs, strict_auto=False)
+                if saved_conflicts:
+                    resolved_count += len(batch_resolved_ids)
 
         return added_count, resolved_count
 

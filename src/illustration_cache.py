@@ -222,7 +222,7 @@ class IllustrationCache:
                     self._approx_bytes += len(raw)
                 self._writes_since_enforce += 1
                 if self._approx_bytes > self.max_bytes or self._writes_since_enforce >= 20:
-                    self._enforce_limit_unlocked()
+                    self._enforce_limit_unlocked(protected={target})
                     self._writes_since_enforce = 0
             return target
         finally:
@@ -254,15 +254,18 @@ class IllustrationCache:
                 if not folder.is_dir():
                     continue
                 for entry in folder.iterdir():
-                    if entry.is_file():
+                    if entry.is_file() and not entry.name.startswith("."):
                         try:
                             entry.unlink()
                             removed += 1
                         except OSError:
                             pass
+            self._approx_bytes = 0
+            self._writes_since_enforce = 0
         return removed
 
-    def _enforce_limit_unlocked(self):
+    def _enforce_limit_unlocked(self, protected=None):
+        protected_set = set(protected or ())
         entries = []
         total = 0
         for folder in (self.thumbs_dir, self.full_dir):
@@ -286,6 +289,8 @@ class IllustrationCache:
         for _mtime, size, path in entries:
             if total <= goal:
                 break
+            if path in protected_set:
+                continue
             try:
                 path.unlink()
                 total -= size

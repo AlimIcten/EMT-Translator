@@ -1,5 +1,6 @@
 """Process-safe read/unread and reading-position tracking for chapters without modifying checkpoint schema."""
 
+import math
 import time
 from pathlib import Path
 from typing import Dict, Optional, Set
@@ -43,7 +44,8 @@ class ReadStatusStore:
             return set()
 
     def is_read(self, chapter_id: str) -> bool:
-        return str(chapter_id or "") in self.get_read_ids()
+        key = str(chapter_id or "").strip()
+        return bool(key) and key in self.get_read_ids()
 
     def set_read(self, chapter_id: str, value: bool) -> bool:
         key = str(chapter_id or "").strip()
@@ -112,7 +114,8 @@ class ReadStatusStore:
         except (TypeError, ValueError):
             idx = 0
         try:
-            prog = max(0.0, min(1.0, float(progress)))
+            raw_prog = float(progress)
+            prog = max(0.0, min(1.0, raw_prog)) if math.isfinite(raw_prog) else 0.0
         except (TypeError, ValueError):
             prog = 0.0
 

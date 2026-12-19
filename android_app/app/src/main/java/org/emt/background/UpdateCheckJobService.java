@@ -61,10 +61,10 @@ public final class UpdateCheckJobService extends JobService {
         return scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS;
     }
 
-    private void postNewChapterNotification(String title, String body) {
+    private boolean postNewChapterNotification(String title, String body) {
         try {
             NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager == null) return;
+            if (manager == null || !manager.areNotificationsEnabled()) return false;
             manager.createNotificationChannel(new NotificationChannel(
                     CHANNEL_ID, "Yeni Bölüm Bildirimleri", NotificationManager.IMPORTANCE_DEFAULT));
             Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
@@ -80,8 +80,10 @@ public final class UpdateCheckJobService extends JobService {
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
             }
             manager.notify(NOTIFICATION_ID, builder.build());
+            return true;
         } catch (Exception err) {
             Log.w(TAG, "Notification dispatch skipped", err);
+            return false;
         }
     }
 
@@ -90,7 +92,9 @@ public final class UpdateCheckJobService extends JobService {
         cancelled = false;
         executor.execute(() -> {
             try {
-                if (!Python.isStarted()) {
+                if (getApplication() instanceof org.emt.emttranslator.EMTApplication) {
+                    ((org.emt.emttranslator.EMTApplication) getApplication()).ensurePythonAndSeedsStarted();
+                } else if (!Python.isStarted()) {
                     Python.start(new AndroidPlatform(getApplicationContext()));
                 }
                 if (cancelled) {
@@ -107,13 +111,21 @@ public final class UpdateCheckJobService extends JobService {
                 if (res.optBoolean("ok", false) && res.optBoolean("has_new", false)) {
                     String title = res.optString("notification_title", "Yeni Re:Zero Bölümü!");
                     String body = res.optString("notification_body", res.optString("summary", ""));
-                    postNewChapterNotification(title, body);
+                    if (postNewChapterNotification(title, body)) {
+                        String ackRaw = bridge.callAttr("ack_new_chapter_notifications").toString();
+                        JSONObject ackRes = new JSONObject(ackRaw);
+                        if (!ackRes.optBoolean("ok", false)) {
+                            Log.w(TAG, "Failed to ack new chapter notifications: " + ackRes.optString("error", "unknown"));
+                        }
+                    }
                 }
                 Log.i(TAG, "Scheduled chapter check completed");
             } catch (Exception err) {
                 Log.e(TAG, "Scheduled chapter check failed", err);
             } finally {
-                jobFinished(params, false);
+                if (!cancelled) {
+                    jobFinished(params, false);
+                }
             }
         });
         return true;

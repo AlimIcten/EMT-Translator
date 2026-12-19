@@ -353,15 +353,3 @@ assert config.save_user_rpm(30)
         self.assertEqual(target.read_bytes(), b'old-encrypted-fixture')
         self.assertEqual(os.environ['GEMINI_API_KEYS'], '')
         self.assert_no_journal_or_temporary()
-
-    def test_service_stops_when_settings_recovery_fails_before_any_request(self):
-        from unittest.mock import Mock
-        from service.main import run_ephemeral_check_service
-        background = Mock()
-        with patch('service.main.get_background_manager', return_value=background), \
-                patch('service.main.load_user_settings', side_effect=ConfigValidationError('recovery failed')), \
-                patch('service.main.check_for_new_chapters') as request:
-            run_ephemeral_check_service()
-        request.assert_not_called()
-        background.schedule_update_check_alarm.assert_not_called()
-        background.stop_ephemeral_service.assert_called_once()

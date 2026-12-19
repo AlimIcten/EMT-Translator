@@ -65,7 +65,7 @@ CHARACTER_VOICE_PROFILES: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
     ),
     (
         "Aldebaran",
-        ("Aldebaran", "Al", "アルデバラン"),
+        ("Aldebaran", "Al", "アルデバラン", "アル"),
         "Aldebaran (Al): Rahat, umursamaz, argo tınılı ve alaycı günlük konuşma.",
     ),
     (
@@ -167,14 +167,18 @@ CHARACTER_VOICE_PROFILES: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
 
 
 _KATAKANA_ONLY_RE = re.compile(r"^[ァ-ヴー]+$")
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
+_AL_SPELL_SUFFIXES = r"(?:Shamak|Huma|Goa|Dona|Minya|Clarista|Fura|Clauseria|Jiwald|Miasma)"
 
 
 def _compile_trigger(trigger: str) -> re.Pattern:
-    if any(ord(ch) > 127 for ch in trigger):
-        # Short katakana nicknames (e.g. リア) must not match inside longer words like リアル / シリアス / エリア.
-        if len(trigger) <= 2 and _KATAKANA_ONLY_RE.match(trigger):
+    if _CJK_RE.search(trigger):
+        # Katakana nicknames (e.g. リア, アル, パック) must not match inside longer katakana words (リアル, バックパック).
+        if len(trigger) <= 3 and _KATAKANA_ONLY_RE.match(trigger):
             return re.compile(rf"(?<![ァ-ヴー]){re.escape(trigger)}(?![ァ-ヴー])")
         return re.compile(re.escape(trigger))
+    if trigger == "Al":
+        return re.compile(rf"\bAl\b(?!\s+{_AL_SPELL_SUFFIXES}\b)")
     return re.compile(rf"\b{re.escape(trigger)}\b")
 
 

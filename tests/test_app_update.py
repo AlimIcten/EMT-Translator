@@ -304,14 +304,18 @@ class AppUpdateTests(unittest.TestCase):
                 self.assertEqual(launched[-1].mime, "application/vnd.android.package-archive")
                 self.assertTrue((cache_dir / "emt-updates" / "EMT_Translator-1.3.0-arm64-v8a.apk").is_file())
 
-        # Also verify EpubContentProvider.java serves /updates/*.apk with APK MIME type.
-        java_src = (
+        # Verify Compose AndroidManifest.xml & file_paths.xml expose FileProvider updates path.
+        manifest_src = (
             Path(__file__).resolve().parents[1]
-            / "android_native/org/emt/background/EpubContentProvider.java"
+            / "android_app/app/src/main/AndroidManifest.xml"
         ).read_text(encoding="utf-8")
-        self.assertIn("application/vnd.android.package-archive", java_src)
-        self.assertIn('"updates".equals(rootKey)', java_src)
-        self.assertIn("emt-updates", java_src)
+        self.assertIn("androidx.core.content.FileProvider", manifest_src)
+        self.assertIn("REQUEST_INSTALL_PACKAGES", manifest_src)
+        file_paths_src = (
+            Path(__file__).resolve().parents[1]
+            / "android_app/app/src/main/res/xml/file_paths.xml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("emt-data/updates/", file_paths_src)
 
     def test_read_status_store_positions_backward_compatible(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -185,11 +185,18 @@ class EMTViewModel(
         private set
     var updateDownloadDetail by mutableStateOf("")
         private set
+    var backupBusy by mutableStateOf(false)
+        private set
+    var diagnosticsBusy by mutableStateOf(false)
+        private set
 
     // Coroutine jobs & foreground service token
     private var tocSearchJob: Job? = null
     private var librarySearchJob: Job? = null
     private var glossarySearchJob: Job? = null
+    private var sourceJob: Job? = null
+    private var readerJob: Job? = null
+    private var galleryJob: Job? = null
     private var fgServiceToken: String? = null
     private var lastFgNotifyMs: Long = 0L
     private var tocLoadedOnce = false
@@ -197,6 +204,11 @@ class EMTViewModel(
     private var glossaryLoadedOnce = false
     private var galleryLoadedOnce = false
     private var prewarmJob: Job? = null
+
+    override fun onCleared() {
+        bridge.detachEventListenerAsync()
+        super.onCleared()
+    }
 
     fun showMessage(msg: String) {
         emitToast(msg)
@@ -241,8 +253,19 @@ class EMTViewModel(
                 resume = parseResume(it)
                 app.cacheUiPrefs(resume = resume)
             }
+            val secretErr = res.optString("secret_storage_error", "")
+            if (secretErr.isNotBlank()) {
+                emitToast("API anahtarı okunamadı — Ayarlar'dan yeniden girebilirsiniz.")
+            }
             res.optJSONObject("progress")?.let { progress = parseProgress(it) }
             logs = parseStringList(res.optJSONArray("logs"))
+            // Re-attach live translation event listener so recreated Activities/ViewModels stay synced!
+            val attachRes = bridge.attachEventListener { event ->
+                viewModelScope.launch(Dispatchers.Main) {
+                    handleTranslationEvent(event)
+                }
+            }
+            attachRes.optJSONObject("progress")?.let { progress = parseProgress(it) }
             if (rangeInput.isBlank() || rangeInput == cachedResume.chapterKey) {
                 rangeInput = resume.chapterKey
             }
@@ -309,17 +332,8 @@ class EMTViewModel(
     private fun checkAppUpdateSilent() {
         viewModelScope.launch {
             val res = bridge.checkAppUpdateNow(false)
-            if (res.optBoolean("ok", false) && res.optBoolean("has_update", false)) {
-                val latest = res.optString("latest_version", "")
-                val url = res.optString("release_url", "")
-                if (latest.isNotBlank() && url.isNotBlank()) {
-                    pendingAppUpdate = AppUpdateInfo(
-                        latestVersion = latest,
-                        releaseUrl = url,
-                        apkUrl = res.optString("apk_url", ""),
-                        notes = res.optString("notes", ""),
-                    )
-                }
+            BridgeParser.parseAppUpdate(res, silent = true)?.let {
+                pendingAppUpdate = it
             }
         }
     }
@@ -327,13 +341,16 @@ class EMTViewModel(
     fun selectSource(source: String) {
         if (source == selectedSource) return
         selectedSource = source
-        viewModelScope.launch {
+        sourceJob?.cancel()
+        sourceJob = viewModelScope.launch {
             bridge.saveSetting("ui_selected_source", JSONObject.quote(source))
             val res = bridge.getResumeSummary(source)
+            if (source != selectedSource) return@launch
             if (res.optBoolean("ok", false)) {
                 availableArcs = parseIntList(res.optJSONArray("available_arcs"), (1..10).toList())
                 res.optJSONObject("resume")?.let {
                     resume = parseResume(it)
+                    app.cacheUiPrefs(resume = resume)
                     if (selectedArc !in availableArcs && availableArcs.isNotEmpty()) {
                         selectedArc = availableArcs.last()
                     }
@@ -369,10 +386,12 @@ class EMTViewModel(
         selectedSource = source
         selectedArc = arc
         rangeInput = chapterKey
-        viewModelScope.launch {
+        sourceJob?.cancel()
+        sourceJob = viewModelScope.launch {
             bridge.saveSetting("ui_selected_source", JSONObject.quote(source))
             bridge.saveSetting("ui_translate_arc", arc.toString())
             val res = bridge.getResumeSummary(source)
+            if (source != selectedSource) return@launch
             if (res.optBoolean("ok", false)) {
                 availableArcs = parseIntList(res.optJSONArray("available_arcs"), availableArcs)
                 res.optJSONObject("resume")?.let { resume = parseResume(it) }
@@ -465,7 +484,7 @@ class EMTViewModel(
                 val finalProg = ev.optJSONObject("progress")?.let { parseProgress(it) }
                     ?: progress.copy(isRunning = false)
                 progress = finalProg
-                fgServiceToken?.let { TranslationForegroundService.finish(app, it) }
+                TranslationForegroundService.finish(app, fgServiceToken)
                 fgServiceToken = null
                 val notifTitle = when (finalProg.badge) {
                     "TAMAMLANDI" -> "Çeviri Tamamlandı"
@@ -744,9 +763,11 @@ class EMTViewModel(
     }
 
     fun openReader(chapterId: String, onError: () -> Unit = {}) {
-        viewModelScope.launch {
+        readerJob?.cancel()
+        readerJob = viewModelScope.launch {
             reader = ReaderChapterState(chapterId = chapterId, isLoading = true)
             val res = bridge.getReaderChapter(chapterId)
+            if (reader.chapterId != chapterId) return@launch
             if (!res.optBoolean("ok", false)) {
                 reader = reader.copy(isLoading = false)
                 emitToast(res.optString("error", "Bölüm açılamadı"))
@@ -874,13 +895,17 @@ class EMTViewModel(
         val arcChanged = arc != galleryArc
         galleryArc = arc
         galleryVolume = if (arcChanged) 0 else volume
-        viewModelScope.launch {
+        val reqArc = galleryArc
+        val reqVol = galleryVolume
+        galleryJob?.cancel()
+        galleryJob = viewModelScope.launch {
             if (persist) {
-                bridge.saveSetting("ui_gallery_arc", galleryArc.toString())
-                bridge.saveSetting("ui_gallery_volume", galleryVolume.toString())
+                bridge.saveSetting("ui_gallery_arc", reqArc.toString())
+                bridge.saveSetting("ui_gallery_volume", reqVol.toString())
             }
             galleryLoading = true
-            val res = bridge.getGalleryState(galleryArc, galleryVolume)
+            val res = bridge.getGalleryState(reqArc, reqVol)
+            if (galleryArc != reqArc || galleryVolume != reqVol) return@launch
             galleryLoading = false
             applyGalleryResponse(res)
         }
@@ -888,10 +913,14 @@ class EMTViewModel(
 
     fun selectGalleryVolume(volume: Int) {
         galleryVolume = volume
-        viewModelScope.launch {
-            bridge.saveSetting("ui_gallery_volume", volume.toString())
+        val reqArc = galleryArc
+        val reqVol = volume
+        galleryJob?.cancel()
+        galleryJob = viewModelScope.launch {
+            bridge.saveSetting("ui_gallery_volume", reqVol.toString())
             galleryLoading = true
-            val res = bridge.getGalleryState(galleryArc, volume)
+            val res = bridge.getGalleryState(reqArc, reqVol)
+            if (galleryArc != reqArc || galleryVolume != reqVol) return@launch
             galleryLoading = false
             applyGalleryResponse(res)
         }
@@ -969,6 +998,9 @@ class EMTViewModel(
 
     fun setGlossaryFilterMode(mode: String) {
         glossaryFilter = mode
+        if (mode == "custom") {
+            glossaryCategory = "all"
+        }
         refreshGlossary()
     }
 
@@ -995,7 +1027,8 @@ class EMTViewModel(
 
     fun loadMoreGlossary() {
         if (glossaryLoading || !glossaryHasMore) return
-        viewModelScope.launch {
+        glossarySearchJob?.cancel()
+        glossarySearchJob = viewModelScope.launch {
             refreshGlossaryNow(append = true)
         }
     }
@@ -1003,7 +1036,7 @@ class EMTViewModel(
     private suspend fun refreshGlossaryNow(append: Boolean) {
         glossaryLoading = true
         val offset = if (append) glossaryItems.size else 0
-        val catParam = if (glossaryCategory == "all") "" else glossaryCategory
+        val catParam = if (glossaryFilter == "custom" || glossaryCategory == "all") "" else glossaryCategory
         val res = bridge.getGlossaryEntries(glossaryFilter, glossaryQuery, limit = 300, offset = offset, category = catParam)
         val sync = if (!append) bridge.getGlossarySyncStatus() else null
         glossaryLoading = false
@@ -1028,7 +1061,7 @@ class EMTViewModel(
                     )
                 )
             }
-            glossaryItems = if (append) glossaryItems + list else list
+            glossaryItems = if (append) (glossaryItems + list).distinctBy { it.src } else list
         }
         if (sync != null && sync.optBoolean("ok", false)) {
             val st = sync.optJSONObject("status")
@@ -1117,29 +1150,7 @@ class EMTViewModel(
                 emitToast("Denetlenecek özel terim bulunmuyor")
                 return@launch
             }
-            val arr = res.optJSONArray("items") ?: JSONArray()
-            val list = ArrayList<GlossaryAuditItem>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                list.add(
-                    GlossaryAuditItem(
-                        key = o.optString("key", ""),
-                        currentTr = o.optString("current_tr", ""),
-                        action = o.optString("action", "delete"),
-                        suggestedTr = o.optString("suggested_tr", ""),
-                        reason = o.optString("reason", ""),
-                        source = o.optString("source", "deterministic"),
-                        selected = o.optBoolean("selected", true),
-                    )
-                )
-            }
-            glossaryAuditReport = GlossaryAuditReportState(
-                totalChecked = totalChecked,
-                cleanCount = res.optInt("clean_count", 0),
-                aiUsed = res.optBoolean("ai_used", false),
-                aiNote = res.optString("ai_note", ""),
-                items = list,
-            )
+            glossaryAuditReport = BridgeParser.parseGlossaryAuditReport(res)
         }
     }
 
@@ -1171,6 +1182,7 @@ class EMTViewModel(
                 val obj = JSONObject()
                 obj.put("key", it.key)
                 obj.put("action", it.action)
+                obj.put("current_tr", it.currentTr)
                 if (it.action == "fix") {
                     obj.put("suggested_tr", it.suggestedTr)
                 }
@@ -1206,42 +1218,14 @@ class EMTViewModel(
     }
 
     private fun applySettingsSnapshot(res: JSONObject) {
-        val keysArr = res.optJSONArray("api_keys") ?: JSONArray()
-        val keys = ArrayList<MaskedApiKey>(keysArr.length())
-        for (i in 0 until keysArr.length()) {
-            val o = keysArr.optJSONObject(i) ?: continue
-            keys.add(
-                MaskedApiKey(
-                    index = o.optInt("index", i),
-                    label = o.optString("label", "Anahtar #${i + 1}"),
-                    requests = o.optInt("requests", 0),
-                    dailyLimit = o.optInt("daily_limit", 2000),
-                    tokens = o.optInt("tokens", 0),
-                )
-            )
-        }
-        val optArr = res.optJSONArray("interval_options") ?: JSONArray()
-        val opts = ArrayList<IntervalOption>(optArr.length())
-        for (i in 0 until optArr.length()) {
-            val o = optArr.optJSONObject(i) ?: continue
-            opts.add(IntervalOption(o.optInt("hours", 0), o.optString("label", "")))
-        }
-        themeId = res.optString("ui_theme", themeId)
-        readerThemeId = res.optString("ui_reader_theme", readerThemeId)
-        readerFontSize = res.optInt("ui_reader_font_size", readerFontSize)
-        apiKeyCount = keys.size
+        val parsed = BridgeParser.parseSettings(res, fallbackTheme = themeId)
+        themeId = parsed.uiTheme
+        readerThemeId = parsed.uiReaderTheme
+        readerFontSize = parsed.uiReaderFontSize
+        apiKeyCount = parsed.apiKeys.size
         app.cacheUiPrefs(themeId = themeId, readerThemeId = readerThemeId, hasApiKeys = apiKeyCount > 0)
-        settings = SettingsState(
-            version = res.optString("version", version),
-            uiTheme = themeId,
-            uiReaderTheme = readerThemeId,
-            uiReaderFontSize = readerFontSize,
-            rpm = res.optInt("rpm", 12),
-            updateCheckIntervalHours = res.optInt("update_check_interval_hours", 0),
-            updateCheckIntervalLabel = res.optString("update_check_interval_label", "Kapalı"),
-            intervalOptions = opts,
-            apiKeys = keys,
-            models = parseStringList(res.optJSONArray("models")),
+        settings = parsed.copy(
+            version = parsed.version.ifBlank { version },
             isLoading = false,
         )
     }
@@ -1469,13 +1453,12 @@ class EMTViewModel(
             if (res.optBoolean("ok", false)) {
                 val apkPath = res.optString("apk_path", "")
                 val verified = res.optBoolean("sha256_verified", false)
-                if (apkPath.isNotBlank()) {
+                if (apkPath.isNotBlank() && verified) {
                     pendingAppUpdate = null
-                    emitToast(
-                        if (verified) "APK doğrulandı (SHA-256) — kurulum başlatılıyor…"
-                        else "APK indirildi — kurulum başlatılıyor…",
-                    )
-                    onApkReady(apkPath, verified)
+                    emitToast("APK doğrulandı (SHA-256) — kurulum başlatılıyor…")
+                    onApkReady(apkPath, true)
+                } else if (apkPath.isNotBlank()) {
+                    emitToast("Güvenlik uyarısı: APK SHA-256 özeti doğrulanamadığı için kurulum engellendi.")
                 } else {
                     emitToast("İndirilen APK yolu bulunamadı.")
                 }
@@ -1485,42 +1468,84 @@ class EMTViewModel(
         }
     }
 
+    fun exportBackup(includeEpubs: Boolean = false, onReady: (String, Int) -> Unit) {
+        if (backupBusy) return
+        backupBusy = true
+        viewModelScope.launch {
+            val res = bridge.createBackupArchive(includeEpubs)
+            backupBusy = false
+            if (res.optBoolean("ok", false)) {
+                val path = res.optString("path", "")
+                val count = res.optInt("file_count", 0)
+                if (path.isNotBlank()) {
+                    onReady(path, count)
+                } else {
+                    emitToast("Yedek dosyası oluşturulamadı.")
+                }
+            } else {
+                emitToast(res.optString("error", "Yedekleme başarısız"))
+            }
+        }
+    }
+
+    fun restoreBackup(zipPath: String, onFinished: () -> Unit = {}) {
+        if (backupBusy) {
+            onFinished()
+            return
+        }
+        backupBusy = true
+        viewModelScope.launch {
+            try {
+                val res = bridge.restoreBackupArchive(zipPath)
+                if (res.optBoolean("ok", false)) {
+                    val restoredFiles = res.optInt("restored_files", 0)
+                    val restoredCh = res.optInt("restored_checkpoints", 0)
+                    emitToast("Yedek geri yüklendi ($restoredFiles dosya · $restoredCh bölüm)")
+                    loadSettings()
+                    refreshResume()
+                    refreshLibrary()
+                    refreshTocList()
+                    refreshGlossary()
+                } else {
+                    emitToast(res.optString("error", "Yedek geri yüklenemedi"))
+                }
+            } finally {
+                backupBusy = false
+                onFinished()
+            }
+        }
+    }
+
+    fun exportDiagnostics(deviceInfoJson: String, onReady: (String) -> Unit) {
+        if (diagnosticsBusy) return
+        diagnosticsBusy = true
+        viewModelScope.launch {
+            val res = bridge.exportDiagnosticsReport(deviceInfoJson)
+            diagnosticsBusy = false
+            if (res.optBoolean("ok", false)) {
+                val text = res.optString("text", "")
+                if (text.isNotBlank()) {
+                    onReady(text)
+                } else {
+                    emitToast("Tanılama raporu boş.")
+                }
+            } else {
+                emitToast(res.optString("error", "Tanılama raporu oluşturulamadı"))
+            }
+        }
+    }
+
     // ---------------- HELPERS ----------------
 
-    private fun parseIntList(arr: JSONArray?, fallback: List<Int>): List<Int> {
-        if (arr == null || arr.length() == 0) return fallback
-        return (0 until arr.length()).map { arr.optInt(it) }
-    }
+    private fun parseIntList(arr: JSONArray?, fallback: List<Int>): List<Int> =
+        BridgeParser.parseIntList(arr, fallback)
 
-    private fun parseStringList(arr: JSONArray?): List<String> {
-        if (arr == null) return emptyList()
-        return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-    }
+    private fun parseStringList(arr: JSONArray?): List<String> =
+        BridgeParser.parseStringList(arr)
 
-    private fun parseResume(o: JSONObject) = ResumeInfo(
-        source = o.optString("source", "syosetu"),
-        arc = o.optInt("arc", 10),
-        chapterKey = o.optString("chapter_key", "1"),
-        hasHistory = o.optBoolean("has_history", false),
-        lastCompletedArc = if (o.isNull("last_completed_arc")) null else o.optInt("last_completed_arc"),
-        lastCompletedKey = if (o.isNull("last_completed_key")) null else o.optString("last_completed_key"),
-        resumeIncomplete = o.optBoolean("resume_incomplete", false),
-        allCatalogCompleted = o.optBoolean("all_catalog_completed", false),
-        reason = o.optString("reason", ""),
-    )
+    private fun parseResume(o: JSONObject): ResumeInfo = BridgeParser.parseResume(o)
 
-    private fun parseProgress(o: JSONObject) = TranslationProgressInfo(
-        isRunning = o.optBoolean("is_running", false),
-        status = o.optString("status", "Hazır"),
-        badge = o.optString("badge", "HAZIR"),
-        percent = o.optInt("percent", 0),
-        detail = o.optString("detail", ""),
-        activeModel = o.optString("active_model", ""),
-        rangeLabel = o.optString("range_label", ""),
-        activeSource = o.optString("active_source", ""),
-        activeArc = o.optInt("active_arc", 0),
-        activeRange = o.optString("active_range", ""),
-    )
+    private fun parseProgress(o: JSONObject): TranslationProgressInfo = BridgeParser.parseProgress(o)
 
     class Factory(
         private val bridge: PythonBridge,

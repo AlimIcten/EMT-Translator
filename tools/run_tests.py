@@ -40,7 +40,10 @@ def main():
     parser.add_argument('--profile-functions', action='store_true', help='Enable the optional function call inventory')
     args = parser.parse_args()
     report_path = args.report.resolve()
-    files = [ROOT / 'main.py', *sorted((ROOT / 'src').rglob('*.py')), ROOT / 'service/main.py']
+    files = [
+        p for p in (ROOT / 'main.py', *sorted((ROOT / 'src').rglob('*.py')), ROOT / 'service/main.py')
+        if p.is_file()
+    ]
     inventory = {}
     for file in files if args.profile_functions else ():
         tree = ast.parse(file.read_text(encoding='utf-8'))

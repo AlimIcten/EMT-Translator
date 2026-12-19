@@ -61,6 +61,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import org.emt.emttranslator.state.EMTViewModel
 import org.emt.emttranslator.ui.components.EMTModalBottomSheet
@@ -124,15 +125,16 @@ fun ReaderScreen(
             }
         }
 
-        // Save position automatically whenever scrolling settles
-        LaunchedEffect(state.chapterId, state.isLoading) {
-            if (state.isLoading || state.blocks.isEmpty()) return@LaunchedEffect
+        // Save position automatically whenever scrolling settles (only AFTER initial restore completes!)
+        LaunchedEffect(state.chapterId, state.isLoading, restoredForId) {
+            if (state.isLoading || state.blocks.isEmpty() || restoredForId != state.chapterId) return@LaunchedEffect
             snapshotFlow { listState.isScrollInProgress }
                 .distinctUntilChanged()
                 .filter { scrolling -> !scrolling }
+                .drop(1)
                 .collect {
                     val st = latestState
-                    if (!st.isLoading && st.chapterId.isNotBlank() && st.blocks.isNotEmpty()) {
+                    if (!st.isLoading && st.chapterId.isNotBlank() && st.blocks.isNotEmpty() && restoredForId == st.chapterId) {
                         val (idx, prog) = computeCurrentPosition()
                         vm.saveReaderPosition(st.chapterId, idx, prog, refreshAfter = false)
                     }
@@ -144,7 +146,7 @@ fun ReaderScreen(
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_STOP) {
                     val st = latestState
-                    if (!st.isLoading && st.chapterId.isNotBlank() && st.blocks.isNotEmpty()) {
+                    if (!st.isLoading && st.chapterId.isNotBlank() && st.blocks.isNotEmpty() && restoredForId == st.chapterId) {
                         val (idx, prog) = computeCurrentPosition()
                         vm.saveReaderPosition(st.chapterId, idx, prog, refreshAfter = false)
                     }
@@ -154,7 +156,7 @@ fun ReaderScreen(
             onDispose {
                 lifecycleOwner.lifecycle.removeObserver(observer)
                 val st = latestState
-                if (!st.isLoading && st.chapterId.isNotBlank() && st.blocks.isNotEmpty()) {
+                if (!st.isLoading && st.chapterId.isNotBlank() && st.blocks.isNotEmpty() && restoredForId == st.chapterId) {
                     val (idx, prog) = computeCurrentPosition()
                     vm.saveReaderPosition(st.chapterId, idx, prog, refreshAfter = true)
                 }

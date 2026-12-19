@@ -4,12 +4,10 @@ import logging
 import tempfile
 import unittest
 import urllib.error
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
-from android_native.p4a_hook import ANDROID, EPUB_PROVIDER, configure_manifest
 from src.api_manager import APIKeyManager, APIKeySlot
 from src.checkpoint import TranslationState
 from src.exceptions import APIHTTPError, ScrapingError, TranslationCancelledError
@@ -233,27 +231,6 @@ class Phase1SeparatorAndGalleryAndSecurityTests(unittest.TestCase):
                 self.assertIsInstance(stream_handlers[0].formatter, RedactingFormatter)
             finally:
                 emt_log.close()
-
-    def test_p4a_hook_registers_epub_content_provider(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            manifest = Path(tmp) / "AndroidManifest.xml"
-            manifest.write_text(
-                '<?xml version="1.0" encoding="utf-8"?>\n'
-                '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.emt.test">\n'
-                '  <application>\n'
-                '    <service android:name="org.emt.background.TranslationForegroundService"/>\n'
-                '  </application>\n'
-                '</manifest>\n',
-                encoding="utf-8",
-            )
-            configure_manifest(manifest)
-            tree = ET.parse(manifest)
-            providers = tree.findall("./application/provider")
-            match = [p for p in providers if p.get(ANDROID + "name") == EPUB_PROVIDER]
-            self.assertEqual(len(match), 1)
-            self.assertEqual(match[0].get(ANDROID + "authorities"), "org.emt.test.epubprovider")
-            self.assertEqual(match[0].get(ANDROID + "exported"), "false")
-            self.assertEqual(match[0].get(ANDROID + "grantUriPermissions"), "true")
 
 
 if __name__ == "__main__":

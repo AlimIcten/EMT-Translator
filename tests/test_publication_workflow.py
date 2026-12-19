@@ -79,13 +79,3 @@ class PublicationWorkflowTests(IsolatedFixtures):
             self.assertTrue(manager.send_new_chapter_notification('title','body'))
             manager._notif_manager.notify.side_effect=RuntimeError('fixture')
             self.assertFalse(manager.send_new_chapter_notification('title','body'))
-
-    @unittest.skipUnless(importlib.util.find_spec('kivy'), 'Kivy runtime required')
-    def test_interval_ui_reports_system_schedule_failure(self):
-        from main import EMTAppLayout
-        background=Mock();background.schedule_update_check_alarm.return_value=False
-        owner=SimpleNamespace(check_interval_hours=0,btn_interval_cycle=SimpleNamespace(),append_log=Mock(),
-                              services=SimpleNamespace(save_user_setting=Mock(return_value=True),get_background_manager=lambda:background))
-        EMTAppLayout._cycle_update_check_interval(owner,None)
-        self.assertIn('kurulamadı',owner.append_log.call_args.args[0])
-        self.assertEqual(owner.check_interval_hours,6)

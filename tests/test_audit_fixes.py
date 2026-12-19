@@ -9,7 +9,6 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from android_native.p4a_hook import ANDROID, after_apk_build, configure_manifest
 from src.api_budget import APIBudget
 from src.chapter_identity import chapter_sort_key
 from src.checkpoint import CheckpointManager
@@ -131,44 +130,6 @@ class AuditFixesTests(unittest.TestCase):
             self.assertIn("http://www.daisy.org/z3986/2005/ncx/", ncx_xml)
             ET.fromstring(ch_xml)
             ET.fromstring(ncx_xml)
-
-    def test_p4a_hook_sets_storage_maxsdk_service_exported_and_fileprovider(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            manifest_rel = root / "src/main/AndroidManifest.xml"
-            manifest_rel.parent.mkdir(parents=True, exist_ok=True)
-            manifest_xml = """<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.emt.emttranslator">
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
-    <application>
-        <service android:name="org.emt.background.TranslationForegroundService"/>
-        <service android:name="org.emt.emttranslator.ServiceEmtchecker" android:exported="true"/>
-    </application>
-</manifest>"""
-            manifest_rel.write_text(manifest_xml, encoding="utf-8")
-            (root / "AndroidManifest.xml").write_text(manifest_xml, encoding="utf-8")
-
-            class _Dist:
-                dist_dir = str(root)
-
-            class _Toolchain:
-                _dist = _Dist()
-
-            after_apk_build(_Toolchain())
-            parsed = ET.parse(manifest_rel).getroot()
-            for perm in parsed.findall("./uses-permission"):
-                self.assertEqual(perm.get(ANDROID + "maxSdkVersion"), "28")
-            checker = next(
-                s for s in parsed.findall("./application/service")
-                if (s.get(ANDROID + "name") or "").endswith(".ServiceEmtchecker")
-            )
-            self.assertEqual(checker.get(ANDROID + "exported"), "false")
-            provider = parsed.find("./application/provider")
-            self.assertIsNotNone(provider)
-            self.assertEqual(provider.get(ANDROID + "name"), "org.emt.background.EpubContentProvider")
-            self.assertEqual(provider.get(ANDROID + "exported"), "false")
-            self.assertEqual(provider.get(ANDROID + "grantUriPermissions"), "true")
 
     def test_resume_skips_completed_chapter_when_catalog_incomplete(self):
         with tempfile.TemporaryDirectory() as tmp:

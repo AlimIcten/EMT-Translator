@@ -228,14 +228,18 @@ def fetch_wct_latest_chapter_sync(arc_number: int, user_agent: str, cancel_event
                 continue
 
             cand_key = None
-            m = re.search(r"\b(?:Chapter|Ch\.?)\s*(\d+(?:\.\d+)?[A-Za-z]?)(?![0-9])", text, re.IGNORECASE)
+            m = re.search(r"\b(?:Chapter|Ch\.?)\s*(\d+(?:\.\d+|[A-Za-z])?)(?![\w.])", text, re.IGNORECASE)
             if not m:
-                m = re.search(r"chapter-(\d+(?:[.-]\d+)?[a-z]?)(?![\w.])", href)
+                m = re.search(r"chapter-(\d+(?:[.-]\d+|[a-z])?)(?![\w.])", href)
             if m:
-                cand_key = normalize_chapter_key(m.group(1).replace("-", "."))
+                try:
+                    cand_key = normalize_chapter_key(m.group(1).replace("-", "."))
+                except ValueError:
+                    cand_key = None
+            if cand_key:
                 identity = ChapterKey.parse(cand_key)
-                if 0 < identity.number < 500:
-                    if not identity.suffix:
+                if 0 <= identity.number < 500:
+                    if not identity.suffix and identity.number > 0:
                         last_main = identity.number
                         sub_cnt = 0
             elif any(k in low_text or k in href for k in ("interlude", "side-chapter", "extra", "epilogue")):
@@ -374,8 +378,8 @@ def check_for_new_chapters(
             wct, syo = sources.get('wct', {}), sources.get('syosetu', {})
             return UpdateCheckResult(
                 arc_number=first['arc'] if first else max(wct.get('arc', 0), syo.get('arc', 0)),
-                wct_latest=max(wct.get('keys', ['0']), key=chapter_sort_key),
-                syosetu_latest=max(syo.get('keys', ['0']), key=chapter_sort_key),
+                wct_latest=max(wct.get('keys') or ['0'], key=chapter_sort_key),
+                syosetu_latest=max(syo.get('keys') or ['0'], key=chapter_sort_key),
                 has_new_wct=any(e['source'] == 'wct' for e in pending),
                 has_new_syosetu=any(e['source'] == 'syosetu' for e in pending),
                 notification_title=title, notification_body=body,

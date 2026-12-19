@@ -25,7 +25,7 @@ from .translator import is_separator_paragraph
 
 logger = get_logger()
 
-_XML_INVALID_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_XML_INVALID_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
 
 def _xml_escape(value: str, *, quote: bool = False) -> str:
@@ -433,7 +433,8 @@ def build_epub_from_state(
 
     ch_title = raw_title.split("\n")[0].strip()
     if len(ch_title) > 80:
-        ch_title = f"Bölüm {relative_chapter_number}" if relative_chapter_number else ch_title[:80]
+        has_rel = relative_chapter_number is not None and str(relative_chapter_number).strip() != ""
+        ch_title = f"Bölüm {relative_chapter_number}" if has_rel else ch_title[:80]
 
     full_title = f"{state.arc_title} - {ch_title}" if state.arc_title else ch_title
 
@@ -461,12 +462,41 @@ def build_arc_omnibus_epub(
     log=None,
 ) -> str:
     """Bir Arc'ın tamamlanmış bölümlerini sıralı ve (varsa) kapaklı tek bir EPUB 3 kitabında birleştirir."""
-    from .chapter_identity import chapter_sort_key
+    from .chapter_identity import chapter_sort_key, split_chapter_id
 
-    completed = [s for s in states if s and s.is_complete]
+    norm_source = str(source_type or "").strip().lower()
+    completed = []
+    seen_keys = set()
+    for s in states:
+        if not s or not s.is_complete:
+            continue
+        parsed_id = split_chapter_id(s.chapter_id)
+        parsed_arc = parsed_id[0] if parsed_id else 0
+        parsed_k = parsed_id[1] if parsed_id else ""
+        effective_arc = getattr(s, "arc_number", 0) or parsed_arc
+        if arc_number > 0 and effective_arc not in (0, arc_number):
+            continue
+        s_src = str(getattr(s, "source_type", "") or "").strip().lower()
+        if norm_source and s_src and s_src != norm_source:
+            continue
+        k = s.chapter_key or parsed_k or s.chapter_id
+        if k in seen_keys:
+            continue
+        seen_keys.add(k)
+        completed.append(s)
     if not completed:
         raise EPUBError("Birleştirilecek tamamlanmış bölüm bulunamadı.")
-    completed.sort(key=lambda s: chapter_sort_key(s.chapter_key or s.chapter_id))
+    def _safe_sort_key(st: TranslationState):
+        key_str = st.chapter_key
+        if not key_str:
+            parsed = split_chapter_id(st.chapter_id)
+            key_str = parsed[1] if parsed else "0"
+        try:
+            return chapter_sort_key(key_str)
+        except ValueError:
+            return chapter_sort_key("0")
+
+    completed.sort(key=_safe_sort_key)
 
     builder = EPUBBuilder(log=log) if log is not None else EPUBBuilder()
     src_label = "WCT" if source_type == "wct" else "Syosetu"
