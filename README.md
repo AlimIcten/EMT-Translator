@@ -7,8 +7,8 @@
 **Re:Zero Web Novel bölümlerini Gemini API ile Türkçeye çeviren Native Android (Jetpack Compose + Chaquopy) uygulaması.**<br>
 *A Native Android (Jetpack Compose + Chaquopy) app that translates Re:Zero Web Novel chapters into Turkish with the Gemini API.*
 
-[![CI](https://github.com/AlimIcten/ReZero_APKv3/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/AlimIcten/ReZero_APKv3/actions/workflows/android.yml)
-[![Release](https://img.shields.io/github/v/release/AlimIcten/ReZero_APKv3)](https://github.com/AlimIcten/ReZero_APKv3/releases/latest)
+[![CI](https://github.com/AlimIcten/EMT-Translator/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/AlimIcten/EMT-Translator/actions/workflows/android.yml)
+[![Release](https://img.shields.io/github/v/release/AlimIcten/EMT-Translator)](https://github.com/AlimIcten/EMT-Translator/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21%20%C2%B7%20Compose-7F52FF?logo=kotlin&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.10%20Chaquopy-3776AB?logo=python&logoColor=white)
@@ -23,6 +23,23 @@
 ## Türkçe
 
 EMT Translator; **Witch Cult Translations (İngilizce)** ve **Syosetu (Japonca)** kaynaklarındaki Re:Zero Web Novel bölümlerini Google Gemini API ile Türkçeye çeviren, okuyan ve EPUB 3.0 olarak dışa aktaran **Native Jetpack Compose + Chaquopy Python** tabanlı bir Android uygulamasıdır.
+
+### Ekran Görüntüleri
+
+<div align="center">
+<table>
+  <tr>
+    <td align="center"><img src="assets/screenshots/translate.png" alt="Çeviri" width="210"><br><sub><b>Çeviri</b></sub></td>
+    <td align="center"><img src="assets/screenshots/chapters.png" alt="Bölümler" width="210"><br><sub><b>Bölümler (TOC)</b></sub></td>
+    <td align="center"><img src="assets/screenshots/library.png" alt="Kütüphane" width="210"><br><sub><b>Kütüphane & Omnibus</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/screenshots/gallery.png" alt="Galeri" width="210"><br><sub><b>İllüstrasyon Galerisi</b></sub></td>
+    <td align="center"><img src="assets/screenshots/glossary.png" alt="Sözlük" width="210"><br><sub><b>Sözlük (3.004 Terim)</b></sub></td>
+    <td align="center"><sub>4 Re:Zero karakter teması<br><b>Emilia · Rem · Beatrice · Subaru</b></sub></td>
+  </tr>
+</table>
+</div>
 
 ### Özellikler
 
@@ -49,7 +66,7 @@ EMT Translator; **Witch Cult Translations (İngilizce)** ve **Syosetu (Japonca)*
 
 ### Kurulum (Android)
 
-1. [GitHub Releases](https://github.com/AlimIcten/ReZero_APKv3/releases/latest) sayfasından güncel `EMT_Translator-*-arm64-v8a.apk` dosyasını indirin (**Android 8.0+ / arm64-v8a**).
+1. [GitHub Releases](https://github.com/AlimIcten/EMT-Translator/releases/latest) sayfasından güncel `EMT_Translator-*-arm64-v8a.apk` dosyasını indirin (**Android 8.0+ / arm64-v8a**).
 2. İsteğe bağlı: APK'nın SHA-256 özetini aynı sürümdeki `SHA256SUMS.txt` ile karşılaştırın.
 3. APK'yı kurun (gerekirse *Bilinmeyen kaynaklardan yükleme* iznini verin).
 4. Uygulamada **Ayarlar** ekranından ücretsiz Google AI Studio Gemini API anahtarınızı ekleyin.
@@ -57,8 +74,8 @@ EMT Translator; **Witch Cult Translations (İngilizce)** ve **Syosetu (Japonca)*
 ### Geliştirme & Doğrulama
 
 ```bash
-git clone https://github.com/AlimIcten/ReZero_APKv3.git
-cd ReZero_APKv3
+git clone https://github.com/AlimIcten/EMT-Translator.git
+cd EMT-Translator
 python3.10 -m venv .buildenv
 .buildenv/bin/pip install -r ci/requirements-test.txt
 
