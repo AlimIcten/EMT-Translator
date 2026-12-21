@@ -404,8 +404,14 @@ class TranslationPipeline:
             if rebuilt:
                 state.status = 'in_progress'
                 self._invalidate_outputs(state)
+                settings_now = {}
+                try:
+                    settings_now = (self.services.load_user_settings() if self.services is not None else {}) or {}
+                except Exception:
+                    settings_now = {}
+                include_speakers = bool(settings_now.get('include_speakers_in_epub', True))
                 builder = self.services.build_epub_from_state if self.services is not None else build_epub_from_state
-                builder(state, self.config.output.epub_dir, relative_index)
+                builder(state, self.config.output.epub_dir, relative_index, include_speakers=include_speakers)
                 state.epub_status = 'completed'
                 self.checkpoint.save(state)
                 self.notify_status(f"[Tamam] EPUB Kaydedildi: {output_path.name}")
@@ -918,6 +924,39 @@ class TranslationPipeline:
             raise
         except Exception as e:
             self.logger.debug(f"Oto-sözlük adımı atlandı: {e}")
+        self._check_cancelled()
+
+        # 5.6 İsteğe bağlı otomatik konuşmacı tespiti (daima zeki model kullanır)
+        try:
+            user_prefs = (self.services.load_user_settings() if self.services is not None else {}) or {}
+            if user_prefs.get("auto_tag_speakers", False) and (paragraphs_to_translate or not text_was_completed):
+                from .speaker_tagger import tag_chapter_speakers
+                root_dir = self.services.paths[1] if self.services is not None else get_platform_paths()[1]
+                post_fn = self.services.post_json if self.services is not None else None
+                limiter = self.services.rate_limiter if self.services is not None else self.translator.rate_limiter
+                self.notify_status("Konuşmacı isimleri tespit ediliyor (zeki model)...")
+                res = await tag_chapter_speakers(
+                    state,
+                    config=self.config,
+                    checkpoint_manager=self.checkpoint,
+                    rate_limiter=limiter,
+                    data_dir=root_dir,
+                    post=post_fn,
+                    cancel_event=self.cancel_event,
+                    log=self.logger,
+                )
+                self.notify_status(
+                    f"[Konuşmacı] {res.get('tagged_count', 0)}/{res.get('dialogue_count', 0)} diyalog etiketlendi "
+                    f"({res.get('model_used') or '-'})"
+                )
+        except TranslationCancelledError:
+            state.status = "interrupted"
+            self.checkpoint.save(state)
+            raise
+        except APIBudgetError:
+            raise
+        except Exception as e:
+            self.logger.warning(f"Otomatik konuşmacı tespiti atlandı: {e}")
         self._check_cancelled()
 
         return self._finish_outputs(state, relative_index)

@@ -307,6 +307,100 @@ class AndroidBridgeTests(unittest.TestCase):
             finally:
                 bridge.close()
 
+    def test_translate_toc_titles_awaits_coroutine_and_returns_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = self._make_bridge(Path(tmp))
+            try:
+                toc = bridge.session.get_toc_manager()
+
+                async def fake_translate(src, arc_num):
+                    self.assertEqual((src, arc_num), ("syosetu", 10))
+                    return 4
+
+                with patch.object(toc, "translate_missing_titles", side_effect=fake_translate):
+                    res = json.loads(bridge.translate_toc_titles("syosetu", 10))
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["translated"], 4)
+            finally:
+                bridge.close()
+
+    def test_settings_model_mode_discovery_and_speaker_endpoints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = self._make_bridge(Path(tmp))
+            try:
+                bridge.add_api_key("TEST_KEY_ONE_1111111111")
+                snap = json.loads(bridge.get_settings_snapshot())
+                self.assertTrue(snap["ok"])
+                self.assertEqual(snap["model_mode"], "quality")
+                self.assertIn("daily_tokens", snap["api_keys"][0])
+                self.assertIn("total_tokens", snap["api_keys"][0])
+                self.assertIn("model_tiers", snap)
+
+                q_res = json.loads(bridge.set_model_mode("quota"))
+                self.assertTrue(q_res["ok"])
+                self.assertEqual(q_res["model_mode"], "quota")
+                self.assertIn("lite", q_res["models"][0])
+
+                # Custom reorder sets model_mode = custom
+                custom_order = list(reversed(q_res["models"]))
+                s_res = json.loads(bridge.save_models(json.dumps(custom_order)))
+                self.assertTrue(s_res["ok"])
+                self.assertEqual(s_res["model_mode"], "custom")
+
+                # Reset restores quality mode defaults
+                r_res = json.loads(bridge.reset_models())
+                self.assertTrue(r_res["ok"])
+                self.assertEqual(r_res["model_mode"], "quality")
+                self.assertEqual(r_res["models"], list(DEFAULT_GEMINI_MODELS))
+
+                # Speaker tagging + manual update + reader metadata roundtrip
+                cp_mgr = bridge.session.checkpoint_manager()
+                st = TranslationState(
+                    arc_number=10,
+                    chapter_id="arc10_chapter1",
+                    chapter_key="1",
+                    source_type="syosetu",
+                    translated_chapter_title="Başlık",
+                    total_paragraphs=2,
+                    current_index=2,
+                    original_paragraphs=["スバルは笑った。", "「エミリア！」"],
+                    translated_paragraphs=["Subaru güldü.", "“Emilia!”"],
+                    status="completed",
+                    title_status="completed",
+                    text_status="completed",
+                )
+                cp_mgr.save(st)
+
+                async def fake_tag(state, **kwargs):
+                    state.paragraph_speakers["1"] = {
+                        "speaker": "Subaru",
+                        "confidence": 0.96,
+                        "reason": "Önceki satırda Subaru güldü.",
+                        "status": "suggested",
+                    }
+                    kwargs["checkpoint_manager"].save(state)
+                    return {"tagged_count": 1, "dialogue_count": 1, "model_used": "gemini-4-hydrogen", "smart_models": ["gemini-4-hydrogen"]}
+
+                with patch("src.speaker_tagger.tag_chapter_speakers", side_effect=fake_tag):
+                    t_res = json.loads(bridge.tag_chapter_speakers("arc10_chapter1"))
+                self.assertTrue(t_res["ok"], t_res)
+                self.assertEqual(t_res["tagged_count"], 1)
+
+                reader = json.loads(bridge.get_reader_chapter("arc10_chapter1"))
+                self.assertEqual(reader["speaker_count"], 1)
+                self.assertEqual(reader["blocks"][1]["speaker"], "Subaru")
+                self.assertEqual(reader["blocks"][1]["paragraph_index"], 1)
+
+                upd = json.loads(bridge.update_paragraph_speaker("arc10_chapter1", 1, "change", "Natsuki"))
+                self.assertTrue(upd["ok"])
+                self.assertEqual(upd["speaker"], "Natsuki")
+                self.assertEqual(upd["speaker_status"], "approved")
+
+                lib = json.loads(bridge.get_library_entries("completed"))
+                self.assertEqual(lib["items"][0]["speaker_count"], 1)
+            finally:
+                bridge.close()
+
 
 if __name__ == "__main__":
     unittest.main()

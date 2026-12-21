@@ -249,6 +249,13 @@ class GeminiIntegration(IsolatedFixtures):
         self.assertNotIn('[1] one', retry)
         self.assertNotIn('[3] three', retry)
 
+    def test_response_tokens_fallback_sums_component_fields(self):
+        from src.gemini_client import response_tokens
+        self.assertEqual(response_tokens({'usageMetadata': {'totalTokenCount': 42}}), 42)
+        self.assertEqual(response_tokens({'usageMetadata': {'promptTokenCount': 10, 'candidatesTokenCount': 20, 'thoughtsTokenCount': 5}}), 35)
+        self.assertEqual(response_tokens({'usageMetadata': {'totalTokenCount': 0, 'promptTokenCount': 7, 'candidatesTokenCount': 8}}), 15)
+        self.assertIsNone(response_tokens({}))
+
     def toc_config(self):
         cfg = Config(); cfg.api_keys = [APIKeyEntry('test', ['first', 'second'])]
         cfg.rate_limit.rpm = 120; cfg.rate_limit.delay_between_requests = 0

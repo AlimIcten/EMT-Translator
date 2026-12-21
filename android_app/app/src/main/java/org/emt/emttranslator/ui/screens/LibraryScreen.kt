@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
@@ -214,15 +215,16 @@ fun LibraryScreen(
                             val srcTag = item.sourceLabel.ifBlank {
                                 if (item.sourceType == "wct") "WCT" else "Syosetu"
                             }
+                            val spSuffix = if (item.speakerCount > 0) " · ${item.speakerCount} konuşmacı" else ""
                             val meta = when {
                                 item.isOmnibus -> item.subtitle.ifBlank { "EPUB · ${item.sizeMb} MB" }
                                 !item.isComplete -> {
                                     val err = if (item.errorBadge.isNotBlank()) " · ${item.errorBadge}" else ""
                                     "Arc ${item.arcNumber} · $srcTag · Yarım %${item.progressPercent} (${item.currentIndex}/${item.totalParagraphs})$err"
                                 }
-                                item.isRead -> "Arc ${item.arcNumber} · $srcTag · ✓ Okundu"
-                                item.readPercent > 0 -> "Arc ${item.arcNumber} · $srcTag · %${item.readPercent} okundu"
-                                else -> "Arc ${item.arcNumber} · $srcTag · Okunmadı"
+                                item.isRead -> "Arc ${item.arcNumber} · $srcTag · ✓ Okundu$spSuffix"
+                                item.readPercent > 0 -> "Arc ${item.arcNumber} · $srcTag · %${item.readPercent} okundu$spSuffix"
+                                else -> "Arc ${item.arcNumber} · $srcTag · Okunmadı$spSuffix"
                             }
                             val metaColor = when {
                                 !item.isComplete && item.errorBadge.isNotBlank() -> c.danger
@@ -278,6 +280,24 @@ fun LibraryScreen(
                             if (item.epubPath.isNotBlank()) onOpenExternalFile(item.epubPath)
                         },
                     )
+                    SheetActionRow(
+                        icon = Icons.Outlined.RecordVoiceOver,
+                        label = "Konuşmacıları Bul (Zeki Model)",
+                        onClick = {
+                            menuItem = null
+                            vm.tagSpeakersForChapter(item.chapterId, force = item.speakerCount > 0)
+                        },
+                    )
+                    if (item.speakerCount > 0) {
+                        SheetActionRow(
+                            icon = Icons.Outlined.Refresh,
+                            label = "EPUB'ı Güncelle (Konuşmacılı)",
+                            onClick = {
+                                menuItem = null
+                                vm.exportChapterEpub(item.chapterId, silent = false, force = true)
+                            },
+                        )
+                    }
                     SheetActionRow(
                         icon = Icons.Outlined.Share,
                         label = "EPUB Paylaş",
@@ -344,6 +364,24 @@ fun LibraryScreen(
                             vm.toggleReadStatus(item.chapterId)
                         },
                     )
+                    SheetActionRow(
+                        icon = Icons.Outlined.RecordVoiceOver,
+                        label = "Konuşmacıları Bul (Zeki Model)",
+                        onClick = {
+                            menuItem = null
+                            vm.tagSpeakersForChapter(item.chapterId, force = item.speakerCount > 0)
+                        },
+                    )
+                    if (item.speakerCount > 0) {
+                        SheetActionRow(
+                            icon = Icons.Outlined.Refresh,
+                            label = "EPUB'ı Güncelle (Konuşmacılı)",
+                            onClick = {
+                                menuItem = null
+                                vm.exportChapterEpub(item.chapterId, silent = false, force = true)
+                            },
+                        )
+                    }
                     SheetActionRow(
                         icon = Icons.Outlined.Share,
                         label = "EPUB Paylaş",

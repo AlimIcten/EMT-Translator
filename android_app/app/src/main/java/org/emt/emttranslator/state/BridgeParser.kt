@@ -107,12 +107,27 @@ object BridgeParser {
         val keysArr = res.optJSONArray("api_keys") ?: JSONArray()
         val keys = (0 until keysArr.length()).mapNotNull { i ->
             val o = keysArr.optJSONObject(i) ?: return@mapNotNull null
+            val legacyReqs = o.optInt("requests", 0)
+            val legacyToks = o.optInt("tokens", 0)
+            val dailyReqs = if (o.has("daily_requests")) o.optInt("daily_requests", 0) else legacyReqs
+            val dailyToks = o.optInt("daily_tokens", 0)
+            val totalReqs = if (o.has("total_requests")) o.optInt("total_requests", dailyReqs) else legacyReqs
+            val totalToks = if (o.has("total_tokens")) o.optInt("total_tokens", legacyToks) else legacyToks
             MaskedApiKey(
                 index = o.optInt("index", i),
                 label = o.optString("label", "Anahtar #${i + 1}"),
-                requests = o.optInt("requests", 0),
+                requests = dailyReqs,
                 dailyLimit = o.optInt("daily_limit", 2000),
-                tokens = o.optInt("tokens", 0),
+                tokens = totalToks,
+                dailyRequests = dailyReqs,
+                dailyTokens = dailyToks,
+                totalRequests = totalReqs,
+                totalTokens = totalToks,
+                failedRequests = o.optInt("failed_requests", 0),
+                unknownRequests = o.optInt("unknown_requests", 0),
+                isDisabled = o.optBoolean("is_disabled", false),
+                cooldownSeconds = o.optInt("cooldown_seconds", 0),
+                blockedModelsCount = o.optInt("blocked_models_count", 0),
             )
         }
         val optArr = res.optJSONArray("interval_options") ?: JSONArray()
@@ -122,6 +137,15 @@ object BridgeParser {
                 hours = o.optInt("hours", 0),
                 label = o.optString("label", ""),
             )
+        }
+        val tiersObj = res.optJSONObject("model_tiers")
+        val tiersMap = mutableMapOf<String, String>()
+        if (tiersObj != null) {
+            val it = tiersObj.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                tiersMap[k] = tiersObj.optString(k, "balanced")
+            }
         }
         return SettingsState(
             version = res.optString("version", ""),
@@ -134,6 +158,12 @@ object BridgeParser {
             intervalOptions = opts,
             apiKeys = keys,
             models = parseStringList(res.optJSONArray("models")),
+            modelMode = res.optString("model_mode", "quality").ifBlank { "quality" },
+            autoUpdateModels = res.optBoolean("auto_update_models", true),
+            autoTagSpeakers = res.optBoolean("auto_tag_speakers", false),
+            includeSpeakersInEpub = res.optBoolean("include_speakers_in_epub", true),
+            modelTiers = tiersMap,
+            modelsLastDiscoveredAt = res.optString("models_last_discovered_at", ""),
         )
     }
 }

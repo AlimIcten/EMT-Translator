@@ -95,8 +95,17 @@ def extract_text(data):
 
 def response_tokens(data):
     usage = data.get("usageMetadata")
-    value = usage.get("totalTokenCount") if isinstance(usage, dict) else None
-    return value if type(value) is int and value >= 0 else None
+    if not isinstance(usage, dict):
+        return None
+    total = usage.get("totalTokenCount")
+    parts = [usage.get(k) for k in ("promptTokenCount", "candidatesTokenCount", "thoughtsTokenCount")]
+    valid_parts = [v for v in parts if type(v) is int and v >= 0]
+    parts_sum = sum(valid_parts) if valid_parts else None
+    if type(total) is int and total >= 0:
+        if total == 0 and parts_sum and parts_sum > 0:
+            return parts_sum
+        return total
+    return parts_sum
 
 
 def parse_numbered_response(text, expected_count, *, expected_indices=None):

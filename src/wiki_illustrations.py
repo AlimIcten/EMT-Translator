@@ -18,6 +18,8 @@ WIKI_API_BASE = "https://rezero.fandom.com/api.php"
 INDEX_FILENAME = "illustrations_index.json"
 INDEX_SCHEMA_VERSION = 3
 DEFAULT_INDEX_TTL_SECONDS = 7 * 24 * 3600
+PARTIAL_VOLUME_TTL_SECONDS = 6 * 3600
+ONGOING_ARC_TTL_SECONDS = 12 * 3600
 THUMB_MAX_WIDTH = 280
 FULL_MAX_WIDTH = 1400
 _USER_AGENT = "EMT-Translator/1.0 (+https://rezero.fandom.com)"
@@ -34,7 +36,7 @@ DEFAULT_ARC_VOLUMES: Dict[int, Tuple[int, ...]] = {
     7: (26, 27, 28, 29, 30, 31, 32, 33),
     8: (34, 35, 36, 37, 38),
     9: (39, 40, 41, 42, 43),
-    10: (44, 45, 46),
+    10: (44, 45, 46, 47),
 }
 
 _VOLUME_LINK_RE = re.compile(
@@ -42,6 +44,7 @@ _VOLUME_LINK_RE = re.compile(
     re.IGNORECASE,
 )
 _ARC_PAGE_RE = re.compile(r"^Arc\s+(\d+)$", re.IGNORECASE)
+_ARC_CATEGORY_RE = re.compile(r"^Category:Arc\s+(\d+)$", re.IGNORECASE)
 
 _IMAGE_EXT_RE = re.compile(r"\.(png|jpe?g|webp)$", re.IGNORECASE)
 _EXCLUDED_NAME_RE = re.compile(
@@ -120,6 +123,8 @@ class ArcIllustrationCatalog:
     items: List[IllustrationItem] = field(default_factory=list)
     fetched_at: float = 0.0
     from_cache: bool = False
+    partial_volumes: List[Dict[str, Any]] = field(default_factory=list)
+    needs_refresh: bool = False
 
 
 def build_fandom_image_url(raw_url: str, *, max_width: int) -> str:
@@ -318,8 +323,81 @@ class WikiIllustrationClient:
             pass
         return sorted(discovered_arcs)
 
+    def _discover_volume_numbers_from_category(self, arc_num: int) -> set[int]:
+        found: set[int] = set()
+        try:
+            payload = self._query({
+                "action": "query",
+                "list": "categorymembers",
+                "cmtitle": f"Category:Arc_{arc_num}",
+                "cmlimit": "100",
+            })
+            members = (payload.get("query") or {}).get("categorymembers") or []
+            for entry in members:
+                title = entry.get("title") if isinstance(entry, dict) else str(entry)
+                if not title:
+                    continue
+                match = _VOLUME_LINK_RE.match(title.strip())
+                if match:
+                    vol = int(match.group(1))
+                    if 1 <= vol <= 300:
+                        found.add(vol)
+        except Exception:
+            pass
+        return found
+
+    def _discover_future_unassigned_volumes(self, arc_num: int, max_known_vol: int) -> set[int]:
+        found: set[int] = set()
+        try:
+            payload = self._query({
+                "action": "query",
+                "list": "allpages",
+                "apprefix": "Re:Zero Light Novel Volume ",
+                "aplimit": "100",
+            })
+            pages = (payload.get("query") or {}).get("allpages") or []
+            candidates: List[Tuple[int, str]] = []
+            for entry in pages:
+                title = str(entry.get("title") or "").strip() if isinstance(entry, dict) else ""
+                if "/" in title:
+                    continue
+                match = _VOLUME_LINK_RE.match(title)
+                if not match:
+                    continue
+                vol = int(match.group(1))
+                if max_known_vol < vol <= max_known_vol + 20:
+                    candidates.append((vol, title))
+            if not candidates:
+                return found
+            cat_payload = self._query({
+                "action": "query",
+                "titles": "|".join(t for _, t in candidates),
+                "prop": "categories",
+                "cllimit": "50",
+            })
+            cat_pages = (cat_payload.get("query") or {}).get("pages") or []
+            if isinstance(cat_pages, dict):
+                cat_pages = list(cat_pages.values())
+            belongs_to_higher: set[str] = set()
+            for page in cat_pages:
+                if not isinstance(page, dict):
+                    continue
+                p_title = str(page.get("title") or "").strip()
+                for cat in (page.get("categories") or []):
+                    c_title = str(cat.get("title") or "").strip() if isinstance(cat, dict) else str(cat)
+                    m_arc = _ARC_CATEGORY_RE.match(c_title)
+                    if m_arc and int(m_arc.group(1)) > arc_num:
+                        belongs_to_higher.add(p_title)
+                        break
+            for vol, title in candidates:
+                if title not in belongs_to_higher:
+                    found.add(vol)
+        except Exception:
+            pass
+        return found
+
     def discover_arc_volumes(self, arc: int, *, prev_arc_max: Optional[int] = None) -> List[int]:
-        """Discover LN volumes for an Arc from Wiki links, merged with baseline fallback."""
+        """Discover LN volumes for an Arc from Wiki links and categories, merged with baseline fallback."""
         arc_num = int(arc)
         baseline = set(DEFAULT_ARC_VOLUMES.get(arc_num, ()))
         discovered: set[int] = set()
@@ -341,6 +419,14 @@ class WikiIllustrationClient:
                         discovered.add(vol)
         except Exception:
             discovered = set()
+
+        # Also inspect Category:Arc_{N} (e.g. Volume 47 appears here before Arc_10 prose links update)
+        discovered |= self._discover_volume_numbers_from_category(arc_num)
+
+        # For the ongoing latest Arc, check allpages for newer volumes not yet in a higher Arc category
+        if (arc_num + 1) not in DEFAULT_ARC_VOLUMES and baseline:
+            max_known_vol = max(baseline | discovered)
+            discovered |= self._discover_future_unassigned_volumes(arc_num, max_known_vol)
 
         # Guard against navbox/cross-reference links on Arc pages (e.g. Arc 7 navbox linking
         # Volumes 1..43): cap completed arcs strictly before the next arc's first volume.
@@ -365,8 +451,8 @@ class WikiIllustrationClient:
             merged = discovered or baseline
         return sorted(merged)
 
-    def fetch_volume_illustrations(self, volume: int) -> List[IllustrationItem]:
-        """Fetch and filter Light Novel illustrations for a single volume."""
+    def fetch_volume_illustrations_with_meta(self, volume: int) -> Tuple[List[IllustrationItem], Dict[str, Any]]:
+        """Fetch LN illustrations for a volume and detect missing placeholder images (partial release)."""
         page = f"Re:Zero_Light_Novel_Volume_{int(volume)}"
         payload = self._query({
             "action": "parse",
@@ -386,16 +472,19 @@ class WikiIllustrationClient:
             candidates.append(fname)
 
         if not candidates:
-            return []
+            return [], {"expected_count": 0, "available_count": 0, "missing_count": 0, "is_partial": False}
 
         info_by_name = self._fetch_image_infos(candidates)
         raw_items: List[Tuple[str, str, Dict[str, Any]]] = []
+        missing_count = 0
         for fname in candidates:
             info = info_by_name.get(fname) or info_by_name.get(fname.replace("_", " "))
             if not info:
+                missing_count += 1
                 continue
             url = str(info.get("url") or "").strip()
             if not url:
+                missing_count += 1
                 continue
             width = int(info.get("width") or 0)
             height = int(info.get("height") or 0)
@@ -428,7 +517,18 @@ class WikiIllustrationClient:
                     height=int(info.get("height") or 0),
                 )
             )
-        return result
+        meta = {
+            "expected_count": len(candidates),
+            "available_count": len(result),
+            "missing_count": missing_count,
+            "is_partial": missing_count > 0,
+        }
+        return result, meta
+
+    def fetch_volume_illustrations(self, volume: int) -> List[IllustrationItem]:
+        """Fetch and filter Light Novel illustrations for a single volume."""
+        items, _meta = self.fetch_volume_illustrations_with_meta(volume)
+        return items
 
     def _fetch_image_infos(self, filenames: Sequence[str]) -> Dict[str, Dict[str, Any]]:
         results: Dict[str, Dict[str, Any]] = {}
@@ -577,36 +677,96 @@ class IllustrationRepository:
 
     def get_known_volumes(self, arc: int) -> List[int]:
         """Return cached or baseline LN volume numbers for an Arc without network."""
+        arc_num = int(arc)
+        baseline = set(DEFAULT_ARC_VOLUMES.get(arc_num, ()))
         with self._lock:
             data = self._load_unlocked()
-            entry = data["arcs"].get(str(int(arc)))
+            entry = data["arcs"].get(str(arc_num))
             if isinstance(entry, dict) and isinstance(entry.get("volumes"), list) and entry["volumes"]:
-                return sorted({int(v) for v in entry["volumes"] if isinstance(v, (int, float, str))})
-        return list(DEFAULT_ARC_VOLUMES.get(int(arc), ()))
+                cached_vols = {int(v) for v in entry["volumes"] if isinstance(v, (int, float, str))}
+                return sorted(cached_vols | baseline)
+        return sorted(baseline)
+
+    def _arc_needs_refresh(
+        self,
+        arc_num: int,
+        fetched_at: float,
+        volumes: Sequence[int],
+        volumes_map: Dict[str, Any],
+        items_count: int,
+        now: float,
+    ) -> bool:
+        if not fetched_at or items_count == 0:
+            return True
+        if (now - fetched_at) >= self.ttl_seconds:
+            return True
+        if arc_num >= max(DEFAULT_ARC_VOLUMES) and (now - fetched_at) >= min(self.ttl_seconds, ONGOING_ARC_TTL_SECONDS):
+            return True
+        for vol in volumes:
+            vol_entry = volumes_map.get(str(vol))
+            if not isinstance(vol_entry, dict) or not vol_entry.get("items"):
+                return True
+            if vol_entry.get("is_partial"):
+                v_ts = float(vol_entry.get("fetched_at") or 0.0)
+                if (now - v_ts) >= min(self.ttl_seconds, PARTIAL_VOLUME_TTL_SECONDS):
+                    return True
+        return False
+
+    def _fetch_volume_with_meta(self, vol: int) -> Tuple[List[IllustrationItem], Dict[str, Any]]:
+        client_cls = type(self.client)
+        overrode_plain = (
+            isinstance(self.client, WikiIllustrationClient)
+            and client_cls.fetch_volume_illustrations is not WikiIllustrationClient.fetch_volume_illustrations
+            and client_cls.fetch_volume_illustrations_with_meta is WikiIllustrationClient.fetch_volume_illustrations_with_meta
+        )
+        if not overrode_plain and hasattr(self.client, "fetch_volume_illustrations_with_meta"):
+            return self.client.fetch_volume_illustrations_with_meta(vol)
+        items = self.client.fetch_volume_illustrations(vol)
+        return items, {
+            "expected_count": len(items),
+            "available_count": len(items),
+            "missing_count": 0,
+            "is_partial": False,
+        }
 
     def get_cached_arc(self, arc: int) -> ArcIllustrationCatalog:
         """Read cached illustrations for an Arc from local disk without network calls."""
         arc_num = int(arc)
+        now = time.time()
         with self._lock:
             data = self._load_unlocked()
             arc_entry = data["arcs"].get(str(arc_num))
             volumes = self.get_known_volumes(arc_num)
             fetched_at = float(arc_entry.get("fetched_at") or 0.0) if isinstance(arc_entry, dict) else 0.0
             items: List[IllustrationItem] = []
+            partial_volumes: List[Dict[str, Any]] = []
+            volumes_map = data["volumes"]
             for vol in volumes:
-                vol_entry = data["volumes"].get(str(vol))
+                vol_entry = volumes_map.get(str(vol))
                 if not isinstance(vol_entry, dict):
                     continue
+                vol_items: List[IllustrationItem] = []
                 for raw_item in vol_entry.get("items") or []:
                     item = IllustrationItem.from_dict(raw_item)
                     if item is not None:
-                        items.append(item)
+                        vol_items.append(item)
+                items.extend(vol_items)
+                missing_count = int(vol_entry.get("missing_count") or 0)
+                if vol_entry.get("is_partial") and missing_count > 0:
+                    partial_volumes.append({
+                        "volume": int(vol),
+                        "available_count": int(vol_entry.get("available_count") or len(vol_items)),
+                        "missing_count": missing_count,
+                    })
+            needs_refresh = self._arc_needs_refresh(arc_num, fetched_at, volumes, volumes_map, len(items), now)
             return ArcIllustrationCatalog(
                 arc=arc_num,
                 volumes=volumes,
                 items=items,
                 fetched_at=fetched_at,
                 from_cache=True,
+                partial_volumes=partial_volumes,
+                needs_refresh=needs_refresh,
             )
 
     def refresh_arc(
@@ -622,7 +782,7 @@ class IllustrationRepository:
         now = time.time()
         if not force:
             cached = self.get_cached_arc(arc_num)
-            if cached.items and cached.fetched_at and (now - cached.fetched_at) < self.ttl_seconds:
+            if cached.items and not cached.needs_refresh:
                 return cached
 
         prev_max = self._highest_known_volume_before(arc_num)
@@ -644,6 +804,7 @@ class IllustrationRepository:
         vol_records: Dict[str, Dict[str, Any]] = {}
         total = len(volumes)
         cached_by_vol: Dict[int, List[IllustrationItem]] = {}
+        cached_partial_by_vol: Dict[int, Dict[str, Any]] = {}
         to_fetch: List[int] = []
 
         if not force:
@@ -651,21 +812,35 @@ class IllustrationRepository:
                 data = self._load_unlocked()
                 for vol in volumes:
                     v_entry = data["volumes"].get(str(vol))
+                    vol_ttl = (
+                        min(self.ttl_seconds, PARTIAL_VOLUME_TTL_SECONDS)
+                        if (isinstance(v_entry, dict) and v_entry.get("is_partial"))
+                        else self.ttl_seconds
+                    )
                     if (
                         isinstance(v_entry, dict)
                         and v_entry.get("items")
-                        and (now - float(v_entry.get("fetched_at") or 0.0)) < self.ttl_seconds
+                        and (now - float(v_entry.get("fetched_at") or 0.0)) < vol_ttl
                     ):
-                        cached_by_vol[vol] = [
+                        v_items = [
                             it for it in (IllustrationItem.from_dict(r) for r in v_entry["items"])
                             if it is not None
                         ]
+                        cached_by_vol[vol] = v_items
+                        miss = int(v_entry.get("missing_count") or 0)
+                        if v_entry.get("is_partial") and miss > 0:
+                            cached_partial_by_vol[vol] = {
+                                "volume": int(vol),
+                                "available_count": int(v_entry.get("available_count") or len(v_items)),
+                                "missing_count": miss,
+                            }
                     else:
                         to_fetch.append(vol)
         else:
             to_fetch = list(volumes)
 
         fetched_by_vol: Dict[int, List[IllustrationItem]] = {}
+        fetched_partial_by_vol: Dict[int, Dict[str, Any]] = {}
         if to_fetch and not (cancel_event is not None and cancel_event.is_set()):
             from concurrent.futures import ThreadPoolExecutor, as_completed
             completed_count = len(cached_by_vol)
@@ -676,30 +851,53 @@ class IllustrationRepository:
                         progress_cb(completed_count + 1, total, vol)
                     except Exception:
                         pass
-                items = self.client.fetch_volume_illustrations(vol)
+                items, meta = self._fetch_volume_with_meta(vol)
                 fetched_by_vol[vol] = items
+                miss = int(meta.get("missing_count") or 0)
+                is_partial = bool(meta.get("is_partial")) and miss > 0
                 vol_records[str(vol)] = {
                     "fetched_at": now,
                     "items": [item.to_dict() for item in items],
+                    "is_partial": is_partial,
+                    "missing_count": miss,
+                    "available_count": int(meta.get("available_count") or len(items)),
                 }
+                if is_partial:
+                    fetched_partial_by_vol[vol] = {
+                        "volume": int(vol),
+                        "available_count": len(items),
+                        "missing_count": miss,
+                    }
             else:
                 def _fetch_one(v: int):
                     if cancel_event is not None and cancel_event.is_set():
-                        return v, None
-                    return v, self.client.fetch_volume_illustrations(v)
+                        return v, None, None
+                    items_v, meta_v = self._fetch_volume_with_meta(v)
+                    return v, items_v, meta_v
 
                 first_error = None
                 with ThreadPoolExecutor(max_workers=min(4, len(to_fetch))) as pool:
                     futures = [pool.submit(_fetch_one, v) for v in to_fetch]
                     for fut in as_completed(futures):
                         try:
-                            vol, items = fut.result()
+                            vol, items, meta = fut.result()
                             if items is not None:
                                 fetched_by_vol[vol] = items
+                                miss = int((meta or {}).get("missing_count") or 0)
+                                is_partial = bool((meta or {}).get("is_partial")) and miss > 0
                                 vol_records[str(vol)] = {
                                     "fetched_at": now,
                                     "items": [item.to_dict() for item in items],
+                                    "is_partial": is_partial,
+                                    "missing_count": miss,
+                                    "available_count": int((meta or {}).get("available_count") or len(items)),
                                 }
+                                if is_partial:
+                                    fetched_partial_by_vol[vol] = {
+                                        "volume": int(vol),
+                                        "available_count": len(items),
+                                        "missing_count": miss,
+                                    }
                             completed_count += 1
                             if progress_cb is not None:
                                 try:
@@ -712,11 +910,16 @@ class IllustrationRepository:
                 if not fetched_by_vol and not cached_by_vol and first_error is not None:
                     raise first_error
 
+        partial_volumes: List[Dict[str, Any]] = []
         for vol in volumes:
             if vol in cached_by_vol:
                 all_items.extend(cached_by_vol[vol])
+                if vol in cached_partial_by_vol:
+                    partial_volumes.append(cached_partial_by_vol[vol])
             elif vol in fetched_by_vol:
                 all_items.extend(fetched_by_vol[vol])
+                if vol in fetched_partial_by_vol:
+                    partial_volumes.append(fetched_partial_by_vol[vol])
 
         if cancel_event is not None and cancel_event.is_set():
             return self.get_cached_arc(arc_num)
@@ -726,7 +929,7 @@ class IllustrationRepository:
             data = self._load_unlocked()
             baseline_max = max(DEFAULT_ARC_VOLUMES)
             prev_arc = data["arcs"].get(str(arc_num))
-            prev_fetched_at = int(prev_arc.get("fetched_at") or 0) if isinstance(prev_arc, dict) else 0
+            prev_fetched_at = float(prev_arc.get("fetched_at") or 0.0) if isinstance(prev_arc, dict) else 0.0
             data["arcs"][str(arc_num)] = {
                 "volumes": list(volumes),
                 # Kısmi cilt hatasında 7 gün taze sayma; sonraki yenilemede eksik ciltler tekrar denenebilsin.
@@ -752,4 +955,6 @@ class IllustrationRepository:
             items=all_items,
             fetched_at=now,
             from_cache=False,
+            partial_volumes=partial_volumes,
+            needs_refresh=partial_failure,
         )

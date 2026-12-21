@@ -64,6 +64,8 @@ class APIBudget:
                 for field in ("daily", "requests", "tokens", "unknown", "failed"):
                     if type(entry[field]) is not int or entry[field] < 0:
                         raise ValueError("invalid counter")
+                if "daily_tokens" in entry and (type(entry["daily_tokens"]) is not int or entry["daily_tokens"] < 0):
+                    raise ValueError("invalid daily token counter")
         if not isinstance(data["pending"], dict):
             raise ValueError("invalid pending requests")
         for attempt in data["pending"].values():
@@ -96,11 +98,13 @@ class APIBudget:
 
     def _account(self, table, identity, now):
         day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
-        entry = table.setdefault(identity, {"day": day, "daily": 0, "requests": 0,
-                                           "tokens": 0, "unknown": 0, "failed": 0,
+        entry = table.setdefault(identity, {"day": day, "daily": 0, "daily_tokens": 0,
+                                           "requests": 0, "tokens": 0, "unknown": 0, "failed": 0,
                                            "disabled": False, "until": 0.0})
         if entry["day"] < day:
-            entry["day"], entry["daily"] = day, 0
+            entry["day"], entry["daily"], entry["daily_tokens"] = day, 0, 0
+        else:
+            entry.setdefault("daily_tokens", 0)
         return entry
 
     def _availability(self, data, key, model, key_limit, pair_limit, now):
@@ -158,10 +162,13 @@ class APIBudget:
             attempt = data["pending"].pop(attempt_id, None)
             if attempt is None:
                 return
+            today = datetime.fromtimestamp(self.clock(), timezone.utc).date().isoformat()
             for table, identity in ((data["keys"], attempt["key"]), (data["pairs"], attempt["pair"])):
                 entry = table[identity]
                 if tokens is not None:
                     entry["tokens"] += tokens
+                    if entry["day"] == today:
+                        entry["daily_tokens"] = int(entry.get("daily_tokens", 0)) + tokens
                     entry["unknown"] -= 1
                 if failed:
                     entry["failed"] += 1
@@ -199,3 +206,49 @@ class APIBudget:
             entries = [data["keys"][identity] for identity in identities if identity in data["keys"]]
             return {field: sum(e[field] for e in entries)
                     for field in ("requests", "tokens", "unknown", "failed")}
+
+    def key_usage_summary(self, key, models=()):
+        """Return both daily and all-time usage counters plus block/cooldown status for one key."""
+        with self._transaction(write=False) as data:
+            now = self.clock()
+            today = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+            key_id, _ = self.identifiers(key, "")
+            entry = data["keys"].get(key_id)
+            if entry is None:
+                return {
+                    "daily_requests": 0,
+                    "daily_tokens": 0,
+                    "total_requests": 0,
+                    "total_tokens": 0,
+                    "failed_requests": 0,
+                    "unknown_requests": 0,
+                    "is_disabled": False,
+                    "cooldown_seconds": 0,
+                    "blocked_models_count": 0,
+                    "requests": 0,
+                    "tokens": 0,
+                }
+            same_day = entry["day"] == today
+            daily_requests = int(entry["daily"]) if same_day else 0
+            daily_tokens = int(entry.get("daily_tokens", 0)) if same_day else 0
+            total_requests = int(entry["requests"])
+            total_tokens = int(entry["tokens"])
+            blocked_models = 0
+            for model in (models or ()):
+                _, pair_id = self.identifiers(key, model)
+                pair_entry = data["pairs"].get(pair_id)
+                if pair_entry and (pair_entry["disabled"] or pair_entry["until"] > now):
+                    blocked_models += 1
+            return {
+                "daily_requests": daily_requests,
+                "daily_tokens": daily_tokens,
+                "total_requests": total_requests,
+                "total_tokens": total_tokens,
+                "failed_requests": int(entry["failed"]),
+                "unknown_requests": int(entry["unknown"]),
+                "is_disabled": bool(entry["disabled"]),
+                "cooldown_seconds": max(0, int(math.ceil(entry["until"] - now))),
+                "blocked_models_count": blocked_models,
+                "requests": daily_requests,
+                "tokens": total_tokens,
+            }

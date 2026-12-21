@@ -35,10 +35,14 @@ from .settings_coordinator import configuration_guard, SettingsTransaction
 from .secret_store import load_android_secret, save_android_secret
 
 DEFAULT_GEMINI_MODELS = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-4-helium",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
 ]
 
 USER_MODELS_FILENAME = "user_models.json"

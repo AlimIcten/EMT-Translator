@@ -177,6 +177,29 @@ fun GalleryScreen(
         )
         ThinDivider()
 
+        if (vm.galleryPartialVolumes.isNotEmpty()) {
+            val noticeText = vm.galleryPartialVolumes.joinToString("\n") { pv ->
+                "Cilt ${pv.volume} kısmi yayın: ${pv.availableCount} görsel hazır (kapak/renkli), ${pv.missingCount} çizim henüz Wiki'de yayınlanmadı — otomatik yenilenecek."
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.accentSoft)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = noticeText,
+                    color = c.accentSoftOn,
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+        }
+
         if ((vm.galleryLoading || vm.galleryRefreshing) && vm.galleryItems.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp)

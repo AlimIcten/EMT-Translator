@@ -385,7 +385,7 @@ class TOCManager:
             raise TranslationCancelledError()
         self._reload_if_changed()
         self._ensure_identity()
-        cfg = deepcopy(config or (self.services.get_config() if self.services is not None else get_config()))
+        cfg = deepcopy(config or (self.services.get_config(reload=True) if self.services is not None else get_config()))
         if not cfg.api_keys:
             raise RuntimeError("Başlıkları çevirmek için önce Ayarlar sekmesinden API anahtarı girin.")
 

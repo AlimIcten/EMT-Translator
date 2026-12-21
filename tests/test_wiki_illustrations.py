@@ -157,7 +157,7 @@ class WikiIllustrationTests(unittest.TestCase):
                     "parse": {
                         "links": [
                             {"title": "Re:Zero Light Novel Volume 1"},  # navbox old link
-                            {"title": "Re:Zero Light Novel Volume 47"},  # real new volume
+                            {"title": "Re:Zero Light Novel Volume 48"},  # real new volume beyond Arc 10 (44-47)
                         ]
                     }
                 }
@@ -361,6 +361,138 @@ class IllustrationCacheTests(unittest.TestCase):
             self.assertIsNotNone(saved2)
             self.assertEqual(saved2.suffix, ".jpg")
             self.assertEqual(seen2, cands)
+
+
+class DynamicVolumeAndPartialReleaseTests(unittest.TestCase):
+    def test_discover_arc_volumes_uses_category_and_allpages(self):
+        def fake_get_json(url: str):
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            if qs.get("page") == ["Arc_10"]:
+                return {"parse": {"links": [{"title": "Re:Zero Light Novel Volume 44"}]}}
+            if qs.get("list") == ["categorymembers"]:
+                return {
+                    "query": {
+                        "categorymembers": [
+                            {"title": "Re:Zero Light Novel Volume 47"},
+                        ]
+                    }
+                }
+            if qs.get("list") == ["allpages"]:
+                return {
+                    "query": {
+                        "allpages": [
+                            {"title": "Re:Zero Light Novel Volume 48"},
+                            {"title": "Re:Zero Light Novel Volume 49"},
+                            {"title": "Re:Zero Light Novel Volume 48/Synopsis"},
+                        ]
+                    }
+                }
+            if qs.get("prop") == ["categories"]:
+                return {
+                    "query": {
+                        "pages": [
+                            {
+                                "title": "Re:Zero Light Novel Volume 48",
+                                "categories": [{"title": "Category:Arc 10"}],
+                            },
+                            {
+                                "title": "Re:Zero Light Novel Volume 49",
+                                "categories": [{"title": "Category:Arc 11"}],
+                            },
+                        ]
+                    }
+                }
+            return {}
+
+        client = WikiIllustrationClient(http_get_json=fake_get_json)
+        self.assertEqual(client.discover_arc_volumes(10), [44, 45, 46, 47, 48])
+
+    def test_partial_volume_meta_and_short_ttl_refresh(self):
+        from src.wiki_illustrations import PARTIAL_VOLUME_TTL_SECONDS
+
+        def fake_get_json(url: str):
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            if qs.get("action") == ["parse"]:
+                return {
+                    "parse": {
+                        "images": [
+                            "Re_Zero_Volume_47_Cover.png",
+                            "Re_Zero_Light_Novel_47_1.png",
+                            "Re_Zero_Light_Novel_47_4.png",
+                        ]
+                    }
+                }
+            return {
+                "query": {
+                    "pages": [
+                        {
+                            "title": "File:Re Zero Volume 47 Cover.png",
+                            "imageinfo": [{"url": "https://static.wikia.nocookie.net/rezero/images/cov47.png", "width": 1240, "height": 1760}],
+                        },
+                        {
+                            "title": "File:Re Zero Light Novel 47 1.png",
+                            "imageinfo": [{"url": "https://static.wikia.nocookie.net/rezero/images/c47_1.png", "width": 1409, "height": 1000}],
+                        },
+                        {
+                            "title": "File:Re Zero Light Novel 47 4.png",
+                            "missing": True,
+                        },
+                    ]
+                }
+            }
+
+        client = WikiIllustrationClient(http_get_json=fake_get_json)
+        items, meta = client.fetch_volume_illustrations_with_meta(47)
+        self.assertEqual(len(items), 2)
+        self.assertTrue(meta["is_partial"])
+        self.assertEqual(meta["missing_count"], 1)
+        self.assertEqual(meta["available_count"], 2)
+
+        calls = {"fetch": 0}
+
+        class PartialClient:
+            def discover_arc_volumes(self, arc: int, prev_arc_max=None):
+                return [44, 45, 46, 47]
+
+            def fetch_volume_illustrations_with_meta(self, vol: int):
+                if vol != 47:
+                    return [
+                        IllustrationItem(
+                            volume=vol,
+                            filename=f"Volume_{vol}_Cover.png",
+                            title=f"Cilt {vol} · Kapak",
+                            kind="cover",
+                            thumb_url=f"https://static.wikia.nocookie.net/rezero/images/v{vol}.png",
+                            full_url=f"https://static.wikia.nocookie.net/rezero/images/v{vol}_f.png",
+                            width=900,
+                            height=1300,
+                        )
+                    ], {"expected_count": 1, "available_count": 1, "missing_count": 0, "is_partial": False}
+                calls["fetch"] += 1
+                if calls["fetch"] == 1:
+                    return items, meta
+                return items, {"expected_count": 3, "available_count": 3, "missing_count": 0, "is_partial": False}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = IllustrationRepository(Path(tmp), client=PartialClient(), ttl_seconds=7 * 24 * 3600)
+            cat1 = repo.refresh_arc(10, force=True)
+            self.assertEqual(len(cat1.partial_volumes), 1)
+            self.assertEqual(cat1.partial_volumes[0]["volume"], 47)
+            self.assertEqual(cat1.partial_volumes[0]["missing_count"], 1)
+            self.assertFalse(repo.get_cached_arc(10).needs_refresh)
+
+            # Backdate fetched_at past PARTIAL_VOLUME_TTL_SECONDS (6h) -> partial triggers refresh
+            with repo._lock:
+                data = repo._load_unlocked()
+                old_ts = time.time() - PARTIAL_VOLUME_TTL_SECONDS - 60
+                data["volumes"]["47"]["fetched_at"] = old_ts
+                repo._save_unlocked()
+
+            cached_stale = repo.get_cached_arc(10)
+            self.assertTrue(cached_stale.needs_refresh)
+            cat2 = repo.refresh_arc(10, force=False)
+            self.assertEqual(calls["fetch"], 2)
+            self.assertEqual(cat2.partial_volumes, [])
 
 
 if __name__ == "__main__":

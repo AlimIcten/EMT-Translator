@@ -56,11 +56,17 @@ data class LibraryChapterItem(
     val isOmnibus: Boolean = false,
     val subtitle: String = "",
     val sizeMb: Double = 0.0,
+    val speakerCount: Int = 0,
 )
 
 data class ReaderBlock(
     val kind: String, // "text" or "sep"
     val text: String,
+    val paragraphIndex: Int = 0,
+    val speaker: String = "",
+    val speakerConfidence: Float = 0f,
+    val speakerReason: String = "",
+    val speakerStatus: String = "", // "", "suggested", "approved", "rejected"
 )
 
 data class ReaderChapterState(
@@ -75,8 +81,16 @@ data class ReaderChapterState(
     val prevChapterId: String = "",
     val nextChapterId: String = "",
     val epubPath: String = "",
+    val speakerCount: Int = 0,
+    val showSpeakers: Boolean = true,
     val blocks: List<ReaderBlock> = emptyList(),
     val isLoading: Boolean = false,
+)
+
+data class PartialVolumeInfo(
+    val volume: Int,
+    val availableCount: Int,
+    val missingCount: Int,
 )
 
 data class GalleryItem(
@@ -123,6 +137,15 @@ data class MaskedApiKey(
     val requests: Int,
     val dailyLimit: Int,
     val tokens: Int,
+    val dailyRequests: Int = requests,
+    val dailyTokens: Int = 0,
+    val totalRequests: Int = requests,
+    val totalTokens: Int = tokens,
+    val failedRequests: Int = 0,
+    val unknownRequests: Int = 0,
+    val isDisabled: Boolean = false,
+    val cooldownSeconds: Int = 0,
+    val blockedModelsCount: Int = 0,
 )
 
 data class IntervalOption(
@@ -148,5 +171,11 @@ data class SettingsState(
     val intervalOptions: List<IntervalOption> = emptyList(),
     val apiKeys: List<MaskedApiKey> = emptyList(),
     val models: List<String> = emptyList(),
+    val modelMode: String = "quality",
+    val autoUpdateModels: Boolean = true,
+    val autoTagSpeakers: Boolean = false,
+    val includeSpeakersInEpub: Boolean = true,
+    val modelTiers: Map<String, String> = emptyMap(),
+    val modelsLastDiscoveredAt: String = "",
     val isLoading: Boolean = false,
 )

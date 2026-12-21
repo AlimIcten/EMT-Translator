@@ -123,6 +123,11 @@ def normalize_settings(value):
         'ui_reader_font_size': lambda value, name: integer_value(value, name, minimum=12, maximum=24),
         'ui_theme': _choice_value({'emilia', 'rem', 'beatrice', 'subaru'}),
         'ui_reader_theme': _choice_value({'same', 'emilia', 'rem', 'beatrice', 'subaru'}),
+        'model_mode': _choice_value({'quality', 'quota', 'custom'}),
+        'auto_update_models': boolean_value,
+        'auto_tag_speakers': boolean_value,
+        'include_speakers_in_epub': boolean_value,
+        'ui_reader_show_speakers': boolean_value,
     }
     for key, validate in validators.items():
         if key in data:

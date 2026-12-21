@@ -88,6 +88,10 @@ p.scene-break {
     letter-spacing: 0.2em;
 }
 
+.speaker-label {
+    font-weight: bold;
+}
+
 .notes-block {
     margin-top: 3em;
     padding-top: 1em;
@@ -182,6 +186,8 @@ class EPUBBuilder:
         source_url: str = "",
         credits: Optional[List[str]] = None,
         translator_notes: Optional[List[str]] = None,
+        paragraph_speakers: Optional[dict] = None,
+        include_speakers: bool = False,
     ):
         idx = len(self.chapters) + 1
         safe_heading = title.split("\n")[0].strip()
@@ -196,16 +202,27 @@ class EPUBBuilder:
             credit_lines = "".join(f"<p>{_xml_escape(c)}</p>" for c in credits)
             body_parts.append(f'<div class="credits-block">{credit_lines}</div>')
 
+        speakers_map = paragraph_speakers if (include_speakers and isinstance(paragraph_speakers, dict)) else {}
         p_elements = []
-        for p in paragraphs:
+        for p_idx, p in enumerate(paragraphs):
             if not p or p.strip() == "[MERGED]":
                 continue
+            sp_entry = speakers_map.get(str(p_idx))
+            sp_name = ""
+            if isinstance(sp_entry, dict) and str(sp_entry.get("status") or "suggested") != "rejected":
+                sp_name = str(sp_entry.get("speaker") or "").strip().rstrip(": ")
+            sp_applied = False
             for line in p.split("\n"):
                 clean_line = line.strip()
                 if not clean_line:
                     continue
                 if is_separator_paragraph(clean_line):
                     p_elements.append(f'<p class="scene-break">{_xml_escape(clean_line)}</p>')
+                elif sp_name and not sp_applied and not clean_line.startswith(f"{sp_name}:"):
+                    sp_applied = True
+                    p_elements.append(
+                        f'<p><strong class="speaker-label">{_xml_escape(sp_name)}:</strong> {_xml_escape(clean_line)}</p>'
+                    )
                 else:
                     p_elements.append(f"<p>{_xml_escape(clean_line)}</p>")
 
@@ -426,6 +443,7 @@ def build_epub_from_state(
     output_dir: str = "output",
     relative_chapter_number = None,
     *, log=None,
+    include_speakers: bool = False,
 ) -> str:
     """TranslationState durumundan tek bölümlük EPUB üretir."""
     builder = EPUBBuilder(log=log) if log is not None else EPUBBuilder()
@@ -446,6 +464,8 @@ def build_epub_from_state(
         source_url=state.source_url,
         credits=state.credits,
         translator_notes=state.translator_notes,
+        paragraph_speakers=getattr(state, "paragraph_speakers", None),
+        include_speakers=include_speakers,
     )
 
     output_path = get_epub_path(state, output_dir, relative_chapter_number)
@@ -459,6 +479,7 @@ def build_arc_omnibus_epub(
     arc_number: int,
     source_type: str = "wct",
     cover_path: Optional[str] = None,
+    include_speakers: bool = False,
     log=None,
 ) -> str:
     """Bir Arc'ın tamamlanmış bölümlerini sıralı ve (varsa) kapaklı tek bir EPUB 3 kitabında birleştirir."""
@@ -520,6 +541,8 @@ def build_arc_omnibus_epub(
             source_url=st.source_url,
             credits=st.credits,
             translator_notes=st.translator_notes,
+            paragraph_speakers=getattr(st, "paragraph_speakers", None),
+            include_speakers=include_speakers,
         )
 
     out_dir = Path(output_dir)

@@ -57,3 +57,29 @@ class ResumeTargetTests(IsolatedFixtures):
         result=self.target('wct')
         self.assertFalse(result.has_local_progress)
         self.assertEqual(result.preferred_source,'wct')
+
+    def test_older_arc_work_never_regresses_highest_arc_resume(self):
+        from src.resume import record_translation_work
+        arc10_ch20 = self.record(10, '20', 'syosetu')
+        record_translation_work(arc10_ch20, self.root)
+        arc9_ch15 = self.record(9, '15', 'syosetu')
+        record_translation_work(arc9_ch15, self.root)
+        result = self.target('syosetu')
+        self.assertEqual((result.active_arc, result.next_chapter_to_translate), (10, '21'))
+
+    def test_older_arc_incomplete_work_still_recommends_highest_arc_next(self):
+        from src.resume import record_translation_work
+        self.record(10, '20', 'syosetu')
+        arc9_ch15 = self.record(9, '15', 'syosetu', done=False)
+        record_translation_work(arc9_ch15, self.root)
+        result = self.target('syosetu')
+        self.assertEqual((result.active_arc, result.next_chapter_to_translate), (10, '21'))
+        self.assertFalse(result.resume_incomplete)
+
+    def test_earlier_chapter_in_same_arc_never_regresses_resume(self):
+        from src.resume import record_translation_work
+        self.record(10, '20', 'syosetu')
+        ch5 = self.record(10, '5', 'syosetu')
+        record_translation_work(ch5, self.root)
+        result = self.target('syosetu')
+        self.assertEqual((result.active_arc, result.next_chapter_to_translate), (10, '21'))

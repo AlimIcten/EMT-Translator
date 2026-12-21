@@ -333,3 +333,42 @@ os._exit(37)
             with self.subTest(value=value), self.assertRaises(ConfigValidationError) as error:
                 normalize_config({"api_budgets": value})
             self.assertNotIn("sensitive", str(error.exception))
+
+    def test_key_usage_summary_separates_daily_and_total_tokens_and_blocks(self):
+        attempt = self.budget.reserve("k-usage", "m-smart", 5, 5)[0]
+        self.budget.finish(attempt, 120)
+        self.budget.block("k-usage", "m-smart", seconds=90)
+        self.budget.block("k-usage", "m-other", disabled=True)
+        summary = self.budget.key_usage_summary("k-usage", ("m-smart", "m-other", "m-free"))
+        self.assertEqual(summary["daily_requests"], 1)
+        self.assertEqual(summary["daily_tokens"], 120)
+        self.assertEqual(summary["total_requests"], 1)
+        self.assertEqual(summary["total_tokens"], 120)
+        self.assertEqual(summary["blocked_models_count"], 2)
+
+        # Next UTC day resets daily counters while keeping all-time totals
+        self.now += 86400
+        next_day = self.budget.key_usage_summary("k-usage", ("m-smart", "m-other"))
+        self.assertEqual(next_day["daily_requests"], 0)
+        self.assertEqual(next_day["daily_tokens"], 0)
+        self.assertEqual(next_day["total_requests"], 1)
+        self.assertEqual(next_day["total_tokens"], 120)
+        self.assertEqual(next_day["requests"], 0)
+        self.assertEqual(next_day["tokens"], 120)
+        self.assertEqual(next_day["blocked_models_count"], 1)  # m-smart cooldown expired, m-other still disabled
+
+    def test_legacy_budget_entry_without_daily_tokens_remains_valid(self):
+        key_id, pair_id = self.budget.identifiers("legacy-k", "m1")
+        legacy = {
+            "version": 1,
+            "policy": {"rpm": 12, "delay": 2.0},
+            "window": [],
+            "last": None,
+            "keys": {key_id: {"day": "2026-12-21", "daily": 2, "requests": 10, "tokens": 500, "unknown": 0, "failed": 0, "disabled": False, "until": 0.0}},
+            "pairs": {pair_id: {"day": "2026-12-21", "daily": 2, "requests": 10, "tokens": 500, "unknown": 0, "failed": 0, "disabled": False, "until": 0.0}},
+            "pending": {},
+        }
+        self.budget.path.write_text(json.dumps(legacy), encoding="utf-8")
+        summary = self.budget.key_usage_summary("legacy-k", ("m1",))
+        self.assertEqual(summary["total_tokens"], 500)
+        self.assertEqual(summary["daily_tokens"], 0)

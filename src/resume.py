@@ -21,13 +21,36 @@ def _store(root):
     return StateFile(root / 'resume_cursor.json', lambda: {'version': 1, 'sources': {}}, _validate)
 
 
+def _progress_tuple(arc, key):
+    return (int(arc), chapter_sort_key(key))
+
+
+def _state_progress_key(state):
+    arc, stored = split_chapter_id(state.chapter_id)
+    return _progress_tuple(arc, state.chapter_key or stored)
+
+
 def record_translation_work(state, root):
-    """Only real text work calls this; output/title maintenance must not move it."""
+    """Only advance the per-source resume cursor forward; never regress to older arcs/chapters."""
     from pathlib import Path
     identity = split_chapter_id(state.chapter_id)
     if state.source_type in ('wct', 'syosetu') and identity:
-        cursor = {'arc': identity[0], 'key': state.chapter_key or identity[1]}
-        _store(Path(root)).update(lambda data: data['sources'].update({state.source_type: cursor}))
+        new_arc = identity[0]
+        new_key = state.chapter_key or identity[1]
+        new_pos = _progress_tuple(new_arc, new_key)
+        cursor = {'arc': new_arc, 'key': new_key}
+
+        def _advance(data):
+            existing = data['sources'].get(state.source_type)
+            if isinstance(existing, dict):
+                try:
+                    if _progress_tuple(existing['arc'], existing['key']) > new_pos:
+                        return
+                except (KeyError, TypeError, ValueError):
+                    pass
+            data['sources'][state.source_type] = cursor
+
+        _store(Path(root)).update(_advance)
 
 
 def get_resume_target(config=None, *, source, services=None):
@@ -42,13 +65,17 @@ def get_resume_target(config=None, *, source, services=None):
     states = [s for s in cp.list_summaries() if s.source_type == source and split_chapter_id(s.chapter_id)]
     settings = services.load_user_settings() if services else load_user_settings()
     cursor = _store(root).read()['sources'].get(source)
-    selected = next((s for s in states if cursor and split_chapter_id(s.chapter_id)[0] == cursor['arc']
-                     and (s.chapter_key or split_chapter_id(s.chapter_id)[1]) == cursor['key']), None)
-    # Historical data has no work cursor. Use its latest summary once; never
-    # infer a different source. Future translation records its explicit cursor.
-    selected = selected or next(iter(states), None)
-    if selected is not None and cursor is None:
-        record_translation_work(selected, root)
+    selected = max(states, key=_state_progress_key, default=None)
+    if selected is not None:
+        sel_pos = _state_progress_key(selected)
+        cur_pos = None
+        if isinstance(cursor, dict):
+            try:
+                cur_pos = _progress_tuple(cursor['arc'], cursor['key'])
+            except (KeyError, TypeError, ValueError):
+                cur_pos = None
+        if cur_pos is None or sel_pos > cur_pos:
+            record_translation_work(selected, root)
     if selected is None:
         arc = int(settings.get('last_active_arc', 7)) or 7
         keys = toc.get_catalog_keys(source, arc)

@@ -304,6 +304,7 @@ class EMTBridge:
                 ui_theme=str(settings.get("ui_theme") or "emilia"),
                 ui_reader_theme=str(settings.get("ui_reader_theme") or "same"),
                 ui_reader_font_size=int(settings.get("ui_reader_font_size") or 16),
+                model_mode=str(settings.get("model_mode") or "quality"),
                 selected_source=source,
                 selected_arc=arc,
                 ui_toc_source=toc_source,
@@ -687,8 +688,14 @@ class EMTBridge:
             src = "wct" if str(source).lower() == "wct" else "syosetu"
             arc_num = int(arc)
             toc = self.session.get_toc_manager()
-            count = toc.translate_missing_titles(src, arc_num)
+            coro = toc.translate_missing_titles(src, arc_num)
+            count = asyncio.run(coro) if asyncio.iscoroutine(coro) else coro
             return _json_ok(translated=int(count or 0))
+        except SecretStorageError as exc:
+            return _json_err(
+                f"API anahtar deposu okunamadı; Ayarlar'dan anahtarınızı yeniden ekleyin. ({exc})",
+                code="secret_storage_error",
+            )
         except Exception as exc:
             return _json_err(str(exc))
 
@@ -770,6 +777,7 @@ class EMTBridge:
                     "total_paragraphs": int(s.total_paragraphs),
                     "epub_path": str(epub_file) if epub_file.is_file() else "",
                     "error_badge": error_badge,
+                    "speaker_count": int(getattr(s, "speaker_count", 0) or 0),
                 })
 
             omnibus_all = self._list_omnibus()
@@ -832,15 +840,39 @@ class EMTBridge:
             if state is None:
                 return _json_err("Bölüm kaydı bulunamadı.", code="not_found")
             read_store = self.session.get_read_status_store()
+            settings = self.session.load_user_settings() or {}
+            show_speakers = bool(settings.get("ui_reader_show_speakers", True))
             is_read = bool(read_store.is_read(state.chapter_id))
             pos = read_store.get_position(state.chapter_id) or {}
+            speakers_map = state.paragraph_speakers if isinstance(state.paragraph_speakers, dict) else {}
+            speaker_count = 0
             blocks = []
-            for p in (state.translated_paragraphs or []):
+            for p_idx, p in enumerate(state.translated_paragraphs or []):
                 clean = str(p or "").strip()
                 if not clean or clean == "[MERGED]":
                     continue
                 kind = "sep" if is_separator_paragraph(clean) else "text"
-                blocks.append({"kind": kind, "text": "*   *   *" if kind == "sep" else clean})
+                sp_entry = speakers_map.get(str(p_idx)) if kind == "text" else None
+                sp_name = ""
+                sp_conf = 0.0
+                sp_reason = ""
+                sp_status = ""
+                if isinstance(sp_entry, dict):
+                    sp_name = str(sp_entry.get("speaker") or "").strip()
+                    sp_conf = float(sp_entry.get("confidence", 0.0) or 0.0)
+                    sp_reason = str(sp_entry.get("reason") or "").strip()
+                    sp_status = str(sp_entry.get("status") or "suggested")
+                    if sp_name and sp_status != "rejected":
+                        speaker_count += 1
+                blocks.append({
+                    "kind": kind,
+                    "text": "*   *   *" if kind == "sep" else clean,
+                    "paragraph_index": p_idx,
+                    "speaker": sp_name,
+                    "speaker_confidence": round(sp_conf, 2),
+                    "speaker_reason": sp_reason,
+                    "speaker_status": sp_status,
+                })
 
             prev_id = ""
             next_id = ""
@@ -874,7 +906,119 @@ class EMTBridge:
                 prev_chapter_id=prev_id,
                 next_chapter_id=next_id,
                 epub_path=str(epub_file) if epub_file.is_file() else "",
+                speaker_count=speaker_count,
+                show_speakers=show_speakers,
                 blocks=blocks,
+            )
+        except Exception as exc:
+            return _json_err(str(exc))
+
+    def tag_chapter_speakers(self, chapter_id: str, force: bool = False) -> str:
+        with self._lock:
+            if self._is_running:
+                return _json_err("Aktif çeviri sürerken konuşmacı tespiti başlatılamaz.", code="busy")
+        try:
+            from .speaker_tagger import tag_chapter_speakers as _run_tagger
+            cp_mgr = self.session.checkpoint_manager()
+            state = cp_mgr.load(chapter_id)
+            if state is None:
+                return _json_err("Bölüm kaydı bulunamadı.", code="not_found")
+            try:
+                cfg = self.session.get_config(reload=True)
+            except SecretStorageError as exc:
+                return _json_err(
+                    f"API anahtar deposu okunamadı; Ayarlar'dan anahtarınızı yeniden ekleyin. ({exc})",
+                    code="secret_storage_error",
+                )
+            if not self._all_api_keys(cfg):
+                return _json_err("Konuşmacı tespiti için Ayarlar'dan Gemini API anahtarı ekleyin.", code="no_api_key")
+            result = asyncio.run(
+                _run_tagger(
+                    state,
+                    config=cfg,
+                    checkpoint_manager=cp_mgr,
+                    rate_limiter=self.session.rate_limiter,
+                    data_dir=self._root,
+                    post=getattr(self.session, "post_json", None),
+                    log=self.session.logger,
+                    force=bool(force),
+                )
+            )
+            settings = self.session.load_user_settings() or {}
+            if bool(settings.get("include_speakers_in_epub", True)) and state.is_complete:
+                out_dir = str(self._root / "output")
+                existing = get_epub_path(state, output_dir=out_dir, relative_chapter_number=state.chapter_key or None)
+                if existing.is_file():
+                    self.session.build_epub_from_state(
+                        state,
+                        output_dir=out_dir,
+                        relative_chapter_number=state.chapter_key or None,
+                        include_speakers=True,
+                    )
+            return _json_ok(**result)
+        except Exception as exc:
+            return _json_err(str(exc))
+
+    def update_paragraph_speaker(
+        self,
+        chapter_id: str,
+        paragraph_index: int,
+        action: str,
+        speaker_name: str = "",
+    ) -> str:
+        with self._lock:
+            if self._is_running:
+                return _json_err("Aktif çeviri sürerken konuşmacı etiketi güncellenemez.", code="busy")
+        try:
+            cp_mgr = self.session.checkpoint_manager()
+            state = cp_mgr.load(chapter_id)
+            if state is None:
+                return _json_err("Bölüm kaydı bulunamadı.", code="not_found")
+            idx = int(paragraph_index)
+            if idx < 0 or idx >= len(state.translated_paragraphs or []):
+                return _json_err("Geçersiz paragraf indeksi.", code="invalid_index")
+            if not isinstance(state.paragraph_speakers, dict):
+                state.paragraph_speakers = {}
+            key = str(idx)
+            existing = dict(state.paragraph_speakers.get(key) or {})
+            act = str(action or "").strip().lower()
+            if act == "reject":
+                existing["status"] = "rejected"
+                state.paragraph_speakers[key] = existing
+            elif act == "approve":
+                name = str(existing.get("speaker") or speaker_name or "").strip()
+                if not name:
+                    return _json_err("Onaylanacak konuşmacı adı boş.", code="invalid")
+                existing["speaker"] = name[:80]
+                existing["status"] = "approved"
+                state.paragraph_speakers[key] = existing
+            elif act == "change":
+                name = str(speaker_name or "").strip().rstrip(": ")
+                if not name:
+                    return _json_err("Konuşmacı adı boş olamaz.", code="invalid")
+                existing["speaker"] = name[:80]
+                existing["confidence"] = 1.0
+                existing["status"] = "approved"
+                state.paragraph_speakers[key] = existing
+            else:
+                return _json_err("Geçersiz konuşmacı işlemi.", code="invalid")
+            cp_mgr.save(state)
+            settings = self.session.load_user_settings() or {}
+            if bool(settings.get("include_speakers_in_epub", True)) and state.is_complete:
+                out_dir = str(self._root / "output")
+                existing_epub = get_epub_path(state, output_dir=out_dir, relative_chapter_number=state.chapter_key or None)
+                if existing_epub.is_file():
+                    self.session.build_epub_from_state(
+                        state,
+                        output_dir=out_dir,
+                        relative_chapter_number=state.chapter_key or None,
+                        include_speakers=True,
+                    )
+            return _json_ok(
+                chapter_id=state.chapter_id,
+                paragraph_index=idx,
+                speaker=str(existing.get("speaker") or ""),
+                speaker_status=str(existing.get("status") or ""),
             )
         except Exception as exc:
             return _json_err(str(exc))
@@ -921,7 +1065,7 @@ class EMTBridge:
     def export_epub(self, chapter_id: str) -> str:
         return self.rebuild_epub(chapter_id)
 
-    def rebuild_epub(self, chapter_id: str) -> str:
+    def rebuild_epub(self, chapter_id: str, force: bool = False) -> str:
         try:
             cp_mgr = self.session.checkpoint_manager()
             state = cp_mgr.load(chapter_id)
@@ -932,12 +1076,15 @@ class EMTBridge:
             out_dir = str(self._root / "output")
             rel_key = state.chapter_key or None
             existing = get_epub_path(state, output_dir=out_dir, relative_chapter_number=rel_key)
-            if existing.is_file():
+            if existing.is_file() and not force:
                 return _json_ok(epub_path=str(existing))
+            settings = self.session.load_user_settings() or {}
+            include_speakers = bool(settings.get("include_speakers_in_epub", True))
             path = self.session.build_epub_from_state(
                 state,
                 output_dir=out_dir,
                 relative_chapter_number=rel_key,
+                include_speakers=include_speakers,
             )
             return _json_ok(epub_path=str(Path(path).resolve()))
         except Exception as exc:
@@ -979,12 +1126,15 @@ class EMTBridge:
             if not states:
                 return _json_err("Bu Arc için tamamlanmış bölüm bulunamadı.", code="empty")
             cover_path = self._find_arc_cover(arc_num)
+            settings = self.session.load_user_settings() or {}
+            include_speakers = bool(settings.get("include_speakers_in_epub", True))
             out_path = build_arc_omnibus_epub(
                 states,
                 output_dir=str(self._root / "output"),
                 arc_number=arc_num,
                 source_type=src,
                 cover_path=cover_path,
+                include_speakers=include_speakers,
             )
             return _json_ok(epub_path=str(out_path), chapters=len(states))
         except Exception as exc:
@@ -1037,6 +1187,9 @@ class EMTBridge:
                     "full_path": str(full) if full else "",
                 })
             stats = cache.stats()
+            raw_partials = list(getattr(catalog, "partial_volumes", None) or [])
+            if vol_filter is not None:
+                raw_partials = [p for p in raw_partials if int(p.get("volume", 0)) == vol_filter]
             return _json_ok(
                 arc=arc_num,
                 volume=vol_filter or 0,
@@ -1044,15 +1197,17 @@ class EMTBridge:
                 volumes=volumes,
                 cache_files=stats.file_count,
                 cache_size_text=_format_file_size(stats.total_bytes),
+                partial_volumes=raw_partials,
+                needs_refresh=bool(getattr(catalog, "needs_refresh", False)),
                 items=items,
             )
         except Exception as exc:
             return _json_err(str(exc))
 
-    def refresh_gallery(self, arc: int = 10, volume: Optional[int] = None) -> str:
+    def refresh_gallery(self, arc: int = 10, volume: Optional[int] = None, force: bool = True) -> str:
         try:
             repo = self.session.get_illustration_repository()
-            repo.refresh_arc(int(arc), force=True)
+            repo.refresh_arc(int(arc), force=bool(force))
             return self.get_gallery_state(int(arc), volume=volume)
         except Exception as exc:
             return _json_err(str(exc))
@@ -1278,6 +1433,7 @@ class EMTBridge:
 
     def get_settings_snapshot(self) -> str:
         try:
+            from .model_discovery import classify_model_tier
             settings = self.session.load_user_settings() or {}
             secret_err = ""
             try:
@@ -1287,19 +1443,37 @@ class EMTBridge:
                 cfg = None
                 entries = []
                 secret_err = str(exc)
+            models = self._current_models(cfg)
             masked_keys = []
             for idx, entry in enumerate(entries, start=1):
                 k = str(entry.key)
-                usage = self.session.get_api_key_usage_summary(k) or {}
+                usage = self.session.get_api_key_usage_summary(k, models) or {}
                 limit = int(getattr(entry, "daily_limit", 2000) or 2000)
+                daily_reqs = int(usage.get("daily_requests", usage.get("requests", 0)) or 0)
+                daily_toks = int(usage.get("daily_tokens", 0) or 0)
+                total_reqs = int(usage.get("total_requests", daily_reqs) or 0)
+                total_toks = int(usage.get("total_tokens", usage.get("tokens", 0)) or 0)
                 masked_keys.append({
                     "index": idx - 1,
                     "label": f"Anahtar #{idx} · {_mask_key(k)}",
-                    "requests": int(usage.get("requests", 0) or 0),
+                    "requests": daily_reqs,
                     "daily_limit": limit,
-                    "tokens": int(usage.get("tokens", 0) or 0),
+                    "tokens": total_toks,
+                    "daily_requests": daily_reqs,
+                    "daily_tokens": daily_toks,
+                    "total_requests": total_reqs,
+                    "total_tokens": total_toks,
+                    "failed_requests": int(usage.get("failed_requests", 0) or 0),
+                    "unknown_requests": int(usage.get("unknown_requests", 0) or 0),
+                    "is_disabled": bool(usage.get("is_disabled", False)),
+                    "cooldown_seconds": int(usage.get("cooldown_seconds", 0) or 0),
+                    "blocked_models_count": int(usage.get("blocked_models_count", 0) or 0),
                 })
             interval_hours = int(settings.get("update_check_interval_hours", 0) or 0)
+            model_mode = str(settings.get("model_mode") or "quality").lower()
+            if model_mode not in ("quality", "quota", "custom"):
+                model_mode = "quality"
+            disc_mgr = self.session.get_model_discovery_manager()
             return _json_ok(
                 version=__version__,
                 secret_storage_error=secret_err,
@@ -1311,7 +1485,13 @@ class EMTBridge:
                 update_check_interval_label=get_interval_label(interval_hours),
                 interval_options=[{"hours": h, "label": lbl} for h, lbl in CHECK_INTERVAL_OPTIONS],
                 api_keys=masked_keys,
-                models=self._current_models(cfg),
+                models=models,
+                model_mode=model_mode,
+                auto_update_models=bool(settings.get("auto_update_models", True)),
+                auto_tag_speakers=bool(settings.get("auto_tag_speakers", False)),
+                include_speakers_in_epub=bool(settings.get("include_speakers_in_epub", True)),
+                model_tiers={m: classify_model_tier(m) for m in models},
+                models_last_discovered_at=disc_mgr.get_last_checked_iso(),
             )
         except Exception as exc:
             return _json_err(str(exc))
@@ -1401,6 +1581,7 @@ class EMTBridge:
             if self._is_running:
                 return _json_err("Aktif çeviri sürerken model listesi değiştirilemez.", code="busy")
         try:
+            from .model_discovery import classify_model_tier
             models = json.loads(models_json)
             if not isinstance(models, list) or not models:
                 return _json_err("En az bir model gerekli.", code="invalid")
@@ -1418,7 +1599,103 @@ class EMTBridge:
             ok = self.session.save_user_models(cleaned)
             if not ok:
                 return _json_err("Model listesi kaydedilemedi.", code="save_failed")
-            return _json_ok(models=cleaned)
+            with self._lock:
+                if not self._is_running and cleaned:
+                    self._progress["active_model"] = cleaned[0]
+            self.session.save_user_setting("model_mode", "custom")
+            return _json_ok(
+                models=cleaned,
+                model_mode="custom",
+                model_tiers={m: classify_model_tier(m) for m in cleaned},
+            )
+        except Exception as exc:
+            return _json_err(str(exc))
+
+    def set_model_mode(self, mode: str) -> str:
+        with self._lock:
+            if self._is_running:
+                return _json_err("Aktif çeviri sürerken model modu değiştirilemez.", code="busy")
+        try:
+            from .model_discovery import classify_model_tier, sort_models_for_mode
+            norm_mode = str(mode or "").strip().lower()
+            if norm_mode not in ("quality", "quota", "custom"):
+                return _json_err("Geçersiz model modu.", code="invalid")
+            models = self._current_models()
+            if norm_mode in ("quality", "quota"):
+                models = sort_models_for_mode(models, norm_mode)
+                if not self.session.save_user_models(models):
+                    return _json_err("Model sırası kaydedilemedi.", code="save_failed")
+            with self._lock:
+                if not self._is_running and models:
+                    self._progress["active_model"] = models[0]
+            self.session.save_user_setting("model_mode", norm_mode)
+            return _json_ok(
+                models=models,
+                model_mode=norm_mode,
+                model_tiers={m: classify_model_tier(m) for m in models},
+            )
+        except Exception as exc:
+            return _json_err(str(exc))
+
+    def discover_models(self, force: bool = True) -> str:
+        with self._lock:
+            if self._is_running:
+                return _json_err("Aktif çeviri sürerken modeller taranamaz.", code="busy")
+        try:
+            from .model_discovery import classify_model_tier
+            try:
+                cfg = self.session.get_config(reload=True)
+            except SecretStorageError as exc:
+                return _json_err(
+                    f"API anahtar deposu okunamadı; Ayarlar'dan anahtarınızı yeniden ekleyin. ({exc})",
+                    code="secret_storage_error",
+                )
+            keys = self._all_api_keys(cfg)
+            if not keys:
+                return _json_err("Modelleri taramak için önce en az bir Gemini API anahtarı ekleyin.", code="no_api_key")
+            settings = self.session.load_user_settings() or {}
+            mode = str(settings.get("model_mode") or "quality").lower()
+            current_models = self._current_models(cfg)
+            disc_mgr = self.session.get_model_discovery_manager()
+            res = disc_mgr.discover_and_merge(keys, current_models, mode=mode, force=bool(force))
+            if res.get("error") and not res.get("updated"):
+                return _json_err(str(res["error"]), code="no_models")
+            models = list(res.get("models") or current_models)
+            if res.get("updated"):
+                self.session.save_user_models(models)
+                with self._lock:
+                    if not self._is_running and models:
+                        self._progress["active_model"] = models[0]
+            return _json_ok(
+                updated=bool(res.get("updated")),
+                models=models,
+                model_mode=mode,
+                model_tiers={m: classify_model_tier(m) for m in models},
+                probed_count=int(res.get("probed_count") or 0),
+                selected_count=int(res.get("selected_count") or 0),
+                last_checked_at=str(res.get("last_checked_at") or ""),
+            )
+        except Exception as exc:
+            return _json_err(str(exc))
+
+    def auto_refresh_models_if_due(self) -> str:
+        with self._lock:
+            if self._is_running:
+                return _json_ok(updated=False, skipped="busy")
+        try:
+            settings = self.session.load_user_settings() or {}
+            if not bool(settings.get("auto_update_models", True)):
+                return _json_ok(updated=False, skipped="disabled")
+            disc_mgr = self.session.get_model_discovery_manager()
+            if not disc_mgr.is_due():
+                return _json_ok(updated=False, skipped="fresh", last_checked_at=disc_mgr.get_last_checked_iso())
+            try:
+                cfg = self.session.get_config(reload=True)
+            except SecretStorageError:
+                return _json_ok(updated=False, skipped="secret_error")
+            if not self._all_api_keys(cfg):
+                return _json_ok(updated=False, skipped="no_api_key")
+            return self.discover_models(force=False)
         except Exception as exc:
             return _json_err(str(exc))
 
@@ -1427,6 +1704,7 @@ class EMTBridge:
             if self._is_running:
                 return _json_err("Aktif çeviri sürerken model eklenemez.", code="busy")
         try:
+            from .model_discovery import classify_model_tier
             clean = str(model_name or "").strip()
             if not clean or not _MODEL_NAME_RE.match(clean):
                 return _json_err("Geçerli bir model adı girin (ör: gemini-2.5-flash).", code="invalid")
@@ -1436,7 +1714,15 @@ class EMTBridge:
             updated = models + [clean]
             if not self.session.save_user_models(updated):
                 return _json_err("Model kaydedilemedi.", code="save_failed")
-            return _json_ok(models=updated)
+            with self._lock:
+                if not self._is_running and updated:
+                    self._progress["active_model"] = updated[0]
+            self.session.save_user_setting("model_mode", "custom")
+            return _json_ok(
+                models=updated,
+                model_mode="custom",
+                model_tiers={m: classify_model_tier(m) for m in updated},
+            )
         except Exception as exc:
             return _json_err(str(exc))
 
@@ -1445,6 +1731,7 @@ class EMTBridge:
             if self._is_running:
                 return _json_err("Aktif çeviri sürerken model silinemez.", code="busy")
         try:
+            from .model_discovery import classify_model_tier
             clean = str(model_name or "").strip()
             models = self._current_models()
             if clean not in models:
@@ -1454,7 +1741,13 @@ class EMTBridge:
             updated = [m for m in models if m != clean]
             if not self.session.save_user_models(updated):
                 return _json_err("Model silinemedi.", code="save_failed")
-            return _json_ok(models=updated)
+            with self._lock:
+                if not self._is_running and updated:
+                    self._progress["active_model"] = updated[0]
+            return _json_ok(
+                models=updated,
+                model_tiers={m: classify_model_tier(m) for m in updated},
+            )
         except Exception as exc:
             return _json_err(str(exc))
 
@@ -1463,10 +1756,23 @@ class EMTBridge:
             if self._is_running:
                 return _json_err("Aktif çeviri sürerken modeller sıfırlanamaz.", code="busy")
         try:
-            defaults = list(DEFAULT_GEMINI_MODELS)
+            from .model_discovery import classify_model_tier, sort_models_for_mode
+            settings = self.session.load_user_settings() or {}
+            mode = str(settings.get("model_mode") or "quality").lower()
+            target_mode = mode if mode in ("quality", "quota") else "quality"
+            defaults = sort_models_for_mode(DEFAULT_GEMINI_MODELS, target_mode)
             if not self.session.save_user_models(defaults):
                 return _json_err("Varsayılan modeller kaydedilemedi.", code="save_failed")
-            return _json_ok(models=defaults)
+            with self._lock:
+                if not self._is_running and defaults:
+                    self._progress["active_model"] = defaults[0]
+            if mode == "custom":
+                self.session.save_user_setting("model_mode", "quality")
+            return _json_ok(
+                models=defaults,
+                model_mode=target_mode,
+                model_tiers={m: classify_model_tier(m) for m in defaults},
+            )
         except Exception as exc:
             return _json_err(str(exc))
 

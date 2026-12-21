@@ -152,15 +152,35 @@ class AppSession:
                 self._glossary_sync = GlossarySyncManager(self)
             return self._glossary_sync
 
-    def get_api_key_usage_summary(self, api_key: str) -> dict:
-        """Kalıcı APIBudget kaydından anahtar bazlı günlük kullanım özetini (0 ağ çağrısı) okur."""
+    def get_api_key_usage_summary(self, api_key: str, models=()) -> dict:
+        """Kalıcı APIBudget kaydından anahtar bazlı günlük ve toplam kullanım özetini (0 ağ çağrısı) okur."""
         self._check_open()
         try:
             from .api_budget import APIBudget
             budget = APIBudget(self.paths[1])
-            return budget.stats([api_key])
+            return budget.key_usage_summary(api_key, models)
         except Exception:
-            return {"requests": 0, "tokens": 0, "unknown": 0, "failed": 0}
+            return {
+                "daily_requests": 0,
+                "daily_tokens": 0,
+                "total_requests": 0,
+                "total_tokens": 0,
+                "failed_requests": 0,
+                "unknown_requests": 0,
+                "is_disabled": False,
+                "cooldown_seconds": 0,
+                "blocked_models_count": 0,
+                "requests": 0,
+                "tokens": 0,
+            }
+
+    def get_model_discovery_manager(self):
+        from .model_discovery import ModelDiscoveryManager
+        self._check_open()
+        with self._lock:
+            if getattr(self, '_model_discovery', None) is None:
+                self._model_discovery = ModelDiscoveryManager(self.paths[1])
+            return self._model_discovery
 
     def get_toc_manager(self):
         from .toc_manager import TOCManager
@@ -288,6 +308,7 @@ class AppSession:
                 self._read_status = None
                 self._app_update = None
                 self._glossary_sync = None
+                self._model_discovery = None
 
     def __enter__(self):
         self._check_open()

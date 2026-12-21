@@ -33,9 +33,12 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -64,6 +67,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import org.emt.emttranslator.state.EMTViewModel
+import org.emt.emttranslator.state.ReaderBlock
+import org.emt.emttranslator.ui.components.CompactPillButton
 import org.emt.emttranslator.ui.components.EMTModalBottomSheet
 import org.emt.emttranslator.ui.components.ThemeDots
 import org.emt.emttranslator.ui.components.ThinDivider
@@ -87,6 +92,9 @@ fun ReaderScreen(
         val listState = rememberLazyListState()
         val lifecycleOwner = LocalLifecycleOwner.current
         var showThemeSheet by remember { mutableStateOf(false) }
+        var showSpeakerMenuSheet by remember { mutableStateOf(false) }
+        var editingSpeakerBlock by remember { mutableStateOf<ReaderBlock?>(null) }
+        var speakerNameDraft by remember { mutableStateOf("") }
         var controlsVisible by remember { mutableStateOf(true) }
         var restoredForId by remember { mutableStateOf("") }
 
@@ -233,14 +241,39 @@ fun ReaderScreen(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                             )
                         } else {
-                            Text(
-                                text = block.text,
-                                color = c.text,
-                                fontFamily = LiterataFont,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = vm.readerFontSize.sp,
-                                lineHeight = (vm.readerFontSize * 1.65f).sp,
-                            )
+                            val hasSpeaker = state.showSpeakers && block.speaker.isNotBlank() && block.speakerStatus != "rejected"
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (hasSpeaker) {
+                                    Row(
+                                        modifier = Modifier
+                                            .padding(bottom = 3.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(c.accentSoft)
+                                            .clickable {
+                                                editingSpeakerBlock = block
+                                                speakerNameDraft = block.speaker
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = block.speaker,
+                                            color = c.accentSoftOn,
+                                            fontFamily = PlusJakartaSans,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = block.text,
+                                    color = c.text,
+                                    fontFamily = LiterataFont,
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = vm.readerFontSize.sp,
+                                    lineHeight = (vm.readerFontSize * 1.65f).sp,
+                                )
+                            }
                         }
                     }
                 }
@@ -339,6 +372,31 @@ fun ReaderScreen(
                             }
                         }
                         if (!state.isLoading && state.chapterId.isNotBlank()) {
+                            IconButton(
+                                enabled = !vm.taggingSpeakers,
+                                onClick = {
+                                    if (state.speakerCount > 0) {
+                                        showSpeakerMenuSheet = true
+                                    } else {
+                                        vm.tagSpeakersForChapter(state.chapterId, force = false)
+                                    }
+                                },
+                            ) {
+                                if (vm.taggingSpeakers) {
+                                    CircularProgressIndicator(
+                                        color = c.accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.RecordVoiceOver,
+                                        contentDescription = "Konuşmacıları bul",
+                                        tint = if (state.speakerCount > 0 && state.showSpeakers) c.accent else c.textSub,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = {
                                     if (state.epubPath.isNotBlank()) {
@@ -470,6 +528,132 @@ fun ReaderScreen(
                                 modifier = Modifier.size(15.dp),
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        if (showSpeakerMenuSheet) {
+            EMTModalBottomSheet(onDismissRequest = { showSpeakerMenuSheet = false }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .padding(bottom = 10.dp),
+                ) {
+                    Text(
+                        text = "Konuşmacı Etiketleri (${state.speakerCount})",
+                        color = c.text,
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    CompactPillButton(
+                        text = if (state.showSpeakers) "Konuşmacıları Gizle" else "Konuşmacıları Göster",
+                        filled = true,
+                        tonal = true,
+                        onClick = {
+                            showSpeakerMenuSheet = false
+                            vm.toggleReaderShowSpeakers()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CompactPillButton(
+                        text = "Yeniden Tara (Zeki Model)",
+                        filled = false,
+                        enabled = !vm.taggingSpeakers,
+                        onClick = {
+                            showSpeakerMenuSheet = false
+                            vm.tagSpeakersForChapter(state.chapterId, force = true)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CompactPillButton(
+                        text = "EPUB'ı Konuşmacılarla Güncelle",
+                        filled = false,
+                        onClick = {
+                            showSpeakerMenuSheet = false
+                            vm.exportChapterEpub(state.chapterId, silent = false, force = true)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        editingSpeakerBlock?.let { blk ->
+            EMTModalBottomSheet(onDismissRequest = { editingSpeakerBlock = null }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .padding(bottom = 10.dp),
+                ) {
+                    val pct = (blk.speakerConfidence * 100f).toInt().coerceIn(0, 100)
+                    Text(
+                        text = if (blk.speakerStatus == "approved") "Onaylı Konuşmacı" else "AI Konuşmacı Önerisi · %$pct",
+                        color = c.accent,
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                    )
+                    if (blk.speakerReason.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = blk.speakerReason,
+                            color = c.textSub,
+                            fontFamily = PlusJakartaSans,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = speakerNameDraft,
+                        onValueChange = { speakerNameDraft = it },
+                        label = { Text("Konuşmacı adı") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = c.text,
+                            unfocusedTextColor = c.text,
+                            focusedBorderColor = c.accent,
+                            unfocusedBorderColor = c.outline,
+                            focusedLabelColor = c.accent,
+                            unfocusedLabelColor = c.textSub,
+                            cursorColor = c.accent,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CompactPillButton(
+                            text = "Kaydet",
+                            filled = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val name = speakerNameDraft.trim()
+                                editingSpeakerBlock = null
+                                if (name.isNotBlank()) {
+                                    val act = if (name == blk.speaker) "approve" else "change"
+                                    vm.updateParagraphSpeaker(state.chapterId, blk.paragraphIndex, act, name)
+                                }
+                            },
+                        )
+                        CompactPillButton(
+                            text = "Gizle",
+                            filled = false,
+                            danger = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                editingSpeakerBlock = null
+                                vm.updateParagraphSpeaker(state.chapterId, blk.paragraphIndex, "reject")
+                            },
+                        )
                     }
                 }
             }

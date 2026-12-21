@@ -138,8 +138,26 @@ class BridgeContractTest {
               "update_check_interval_hours": 12,
               "update_check_interval_label": "12 Saatte 1",
               "interval_options": [{"hours": 0, "label": "Kapalı"}, {"hours": 12, "label": "12 Saatte 1"}],
-              "api_keys": [{"index": 0, "label": "Anahtar #1 · AIza…9999", "requests": 42, "daily_limit": 2000, "tokens": 12345}],
-              "models": ["gemini-2.5-flash", "gemini-2.5-pro"]
+              "api_keys": [{
+                "index": 0,
+                "label": "Anahtar #1 · AIza…9999",
+                "requests": 42,
+                "daily_limit": 2000,
+                "tokens": 12345,
+                "daily_requests": 42,
+                "daily_tokens": 3456,
+                "total_requests": 200,
+                "total_tokens": 12345,
+                "failed_requests": 2,
+                "blocked_models_count": 1
+              }],
+              "models": ["gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+              "model_mode": "quality",
+              "auto_update_models": true,
+              "auto_tag_speakers": true,
+              "include_speakers_in_epub": true,
+              "model_tiers": {"gemini-4-hydrogen": "smart", "gemini-3.5-flash-lite": "lite"},
+              "models_last_discovered_at": "2026-12-21T12:00:00+00:00"
             }
             """.trimIndent(),
         )
@@ -149,7 +167,17 @@ class BridgeContractTest {
         assertEquals(18, st.uiReaderFontSize)
         assertEquals(15, st.rpm)
         assertEquals(1, st.apiKeys.size)
-        assertEquals(42, st.apiKeys[0].requests)
-        assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-pro"), st.models)
+        assertEquals(42, st.apiKeys[0].dailyRequests)
+        assertEquals(3456, st.apiKeys[0].dailyTokens)
+        assertEquals(200, st.apiKeys[0].totalRequests)
+        assertEquals(12345, st.apiKeys[0].totalTokens)
+        assertEquals(2, st.apiKeys[0].failedRequests)
+        assertEquals(1, st.apiKeys[0].blockedModelsCount)
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.5-flash-lite"), st.models)
+        assertEquals("quality", st.modelMode)
+        assertTrue(st.autoUpdateModels)
+        assertTrue(st.autoTagSpeakers)
+        assertEquals("smart", st.modelTiers["gemini-4-hydrogen"])
+        assertEquals("lite", st.modelTiers["gemini-3.5-flash-lite"])
     }
 }

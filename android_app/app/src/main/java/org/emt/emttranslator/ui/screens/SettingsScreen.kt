@@ -32,11 +32,14 @@ import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -270,9 +273,21 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(k.label, color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                 Text(
-                                    text = "Bugün ${numFmt.format(k.requests)}/${numFmt.format(k.dailyLimit)} istek · ${numFmt.format(k.tokens)} token",
+                                    text = "Bugün ${numFmt.format(k.dailyRequests)}/${numFmt.format(k.dailyLimit)} istek · ${numFmt.format(k.dailyTokens)} token",
                                     color = c.textSub,
                                     fontSize = 12.sp,
+                                )
+                                val statusParts = buildList {
+                                    add("Toplam ${numFmt.format(k.totalRequests)} istek · ${numFmt.format(k.totalTokens)} token")
+                                    if (k.failedRequests > 0) add("${numFmt.format(k.failedRequests)} hatalı")
+                                    if (k.isDisabled) add("Engelli")
+                                    else if (k.cooldownSeconds > 0) add("${k.cooldownSeconds}s beklemede")
+                                    if (k.blockedModelsCount > 0) add("${k.blockedModelsCount} model beklemede")
+                                }
+                                Text(
+                                    text = statusParts.joinToString(" · "),
+                                    color = if (k.isDisabled || k.blockedModelsCount > 0) c.warning else c.textMuted,
+                                    fontSize = 11.sp,
                                 )
                             }
                             IconButton(onClick = { deleteKeyConfirm = k }) {
@@ -280,7 +295,7 @@ fun SettingsScreen(
                             }
                         }
                         Spacer(Modifier.height(4.dp))
-                        val frac = if (k.dailyLimit > 0) (k.requests.toFloat() / k.dailyLimit).coerceIn(0f, 1f) else 0f
+                        val frac = if (k.dailyLimit > 0) (k.dailyRequests.toFloat() / k.dailyLimit).coerceIn(0f, 1f) else 0f
                         LinearProgressIndicator(
                             progress = { frac },
                             modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
@@ -313,7 +328,7 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("İstek Hızı (RPM)", color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text("Dakikadaki maksimum API isteği (10–14 önerilir)", color = c.textSub, fontSize = 12.sp)
+                    Text("Birden fazla anahtar varken aynı zeki modelde rotasyon yapılır; RPM'i anahtar sayısına göre artırabilirsiniz.", color = c.textSub, fontSize = 11.sp, lineHeight = 15.sp)
                 }
                 Row(
                     modifier = Modifier
@@ -390,13 +405,98 @@ fun SettingsScreen(
                 }
             }
             Text(
-                text = "Kota veya hata durumunda otomatik olarak sıradaki yedek modele geçilir.",
+                text = when (st.modelMode) {
+                    "quota" -> "Yüksek kotalı lite modeller üstte; kota veya hata durumunda sıradakine geçilir."
+                    "custom" -> "Özel sıralama aktif; oklarla düzenleyebilir veya anahtarlar arası rotasyondan yararlanabilirsiniz."
+                    else -> "Zeki modeller üstte; birden fazla API anahtarınız varsa aynı zeki modelde sırayla rotasyon yapılır."
+                },
                 color = c.textMuted,
                 fontSize = 11.sp,
+                lineHeight = 15.sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
             )
 
+            // Model mode selector: Zeki (Kalite) / Yüksek Kota / Özel
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    "quality" to "Zeki (Kalite)",
+                    "quota" to "Yüksek Kota",
+                    "custom" to "Özel",
+                ).forEach { (key, lbl) ->
+                    val active = st.modelMode == key
+                    CompactPillButton(
+                        text = lbl,
+                        filled = active,
+                        tonal = active,
+                        enabled = !vm.progress.isRunning,
+                        onClick = { vm.changeModelMode(key) },
+                    )
+                }
+            }
+
+            // Live model discovery + auto-update switch
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CompactPillButton(
+                    text = if (vm.discoveringModels) "Taranıyor…" else "Güncel Modelleri Tara",
+                    filled = false,
+                    enabled = !vm.discoveringModels && !vm.progress.isRunning,
+                    onClick = { vm.discoverModelsNow() },
+                )
+                if (vm.discoveringModels) {
+                    CircularProgressIndicator(
+                        color = c.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else if (st.modelsLastDiscoveredAt.isNotBlank()) {
+                    val datePart = st.modelsLastDiscoveredAt.take(10)
+                    Text(
+                        text = "Son: $datePart",
+                        color = c.textMuted,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Modelleri otomatik güncelle", color = c.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                    Text("7 günde bir aktif Gemini modellerini sessizce günceller", color = c.textMuted, fontSize = 11.sp)
+                }
+                Switch(
+                    checked = st.autoUpdateModels,
+                    onCheckedChange = { vm.setAutoUpdateModels(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = c.accentOn,
+                        checkedTrackColor = c.accent,
+                    ),
+                )
+            }
+
             st.models.forEachIndexed { idx, model ->
+                val tier = st.modelTiers[model] ?: if (model.contains("lite", ignoreCase = true)) "lite" else "balanced"
+                val tierLabel = when (tier) {
+                    "smart" -> "ZEKİ"
+                    "lite" -> "YÜKSEK KOTA"
+                    else -> "DENGELİ"
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -411,12 +511,27 @@ fun SettingsScreen(
                             fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
                             fontSize = 13.sp,
                         )
-                        Text(
-                            text = if (idx == 0) "1. · ANA MODEL" else "${idx + 1}. · YEDEK",
-                            color = if (idx == 0) c.accent else c.textMuted,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 10.sp,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = if (idx == 0) "1. · ANA MODEL" else "${idx + 1}. · YEDEK",
+                                color = if (idx == 0) c.accent else c.textMuted,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp,
+                            )
+                            Text(
+                                text = tierLabel,
+                                color = when (tier) {
+                                    "smart" -> c.accent
+                                    "lite" -> c.success
+                                    else -> c.textSub
+                                },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                            )
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
@@ -457,6 +572,51 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            ThinDivider(Modifier.padding(top = 8.dp))
+
+            // SECTION: ÇEVİRİ & KONUŞMACI
+            SectionHeader("ÇEVİRİ & KONUŞMACI")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Çeviri sonrası konuşmacıları bul", color = c.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                    Text("Daima lite olmayan zeki model kullanır (ek kota tüketir)", color = c.textMuted, fontSize = 11.sp)
+                }
+                Switch(
+                    checked = st.autoTagSpeakers,
+                    onCheckedChange = { vm.setAutoTagSpeakers(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = c.accentOn,
+                        checkedTrackColor = c.accent,
+                    ),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Konuşmacıları EPUB'a ekle", color = c.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                    Text("Etiketlenen konuşmacılar EPUB paragraf başında kalın yazılır", color = c.textMuted, fontSize = 11.sp)
+                }
+                Switch(
+                    checked = st.includeSpeakersInEpub,
+                    onCheckedChange = { vm.setIncludeSpeakersInEpub(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = c.accentOn,
+                        checkedTrackColor = c.accent,
+                    ),
+                )
             }
 
             ThinDivider(Modifier.padding(top = 8.dp))

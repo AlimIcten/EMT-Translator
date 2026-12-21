@@ -119,8 +119,18 @@ class PythonBridge(
     suspend fun saveReaderPosition(chapterId: String, blockIndex: Int, progress: Double): JSONObject =
         callJson("save_reader_position", chapterId, blockIndex, progress)
 
-    suspend fun exportEpub(chapterId: String): JSONObject =
-        callJson("export_epub", chapterId)
+    suspend fun exportEpub(chapterId: String, force: Boolean = false): JSONObject =
+        if (force) callJson("rebuild_epub", chapterId, true) else callJson("export_epub", chapterId)
+
+    suspend fun tagChapterSpeakers(chapterId: String, force: Boolean = false): JSONObject =
+        callJson("tag_chapter_speakers", chapterId, force)
+
+    suspend fun updateParagraphSpeaker(
+        chapterId: String,
+        paragraphIndex: Int,
+        action: String,
+        speakerName: String = "",
+    ): JSONObject = callJson("update_paragraph_speaker", chapterId, paragraphIndex, action, speakerName)
 
     suspend fun buildOmnibus(source: String, arc: Int): JSONObject =
         callJson("build_omnibus", source, arc)
@@ -134,8 +144,8 @@ class PythonBridge(
     suspend fun getGalleryState(arc: Int, volume: Int = 0): JSONObject =
         callJson("get_gallery_state", arc, if (volume > 0) volume else null)
 
-    suspend fun refreshGallery(arc: Int, volume: Int = 0): JSONObject =
-        callJson("refresh_gallery", arc, if (volume > 0) volume else null)
+    suspend fun refreshGallery(arc: Int, volume: Int = 0, force: Boolean = true): JSONObject =
+        callJson("refresh_gallery", arc, if (volume > 0) volume else null, force)
 
     suspend fun ensureGalleryImage(url: String, tier: String = "full"): JSONObject =
         callJson("ensure_gallery_image", url, tier)
@@ -204,6 +214,15 @@ class PythonBridge(
 
     suspend fun resetModels(): JSONObject =
         callJson("reset_models")
+
+    suspend fun setModelMode(mode: String): JSONObject =
+        callJson("set_model_mode", mode)
+
+    suspend fun discoverModels(force: Boolean = true): JSONObject =
+        callJson("discover_models", force)
+
+    suspend fun autoRefreshModelsIfDue(): JSONObject =
+        callJson("auto_refresh_models_if_due")
 
     suspend fun checkNewChaptersNow(): JSONObject =
         callJson("check_new_chapters_now")

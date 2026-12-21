@@ -12,6 +12,7 @@ from datetime import datetime
 from threading import Event, RLock
 from typing import Dict, List, Optional, Set
 
+from .config import DEFAULT_GEMINI_MODELS
 from .exceptions import (AllKeysExhaustedError, ModelCooldownError,
                          APIPairUnavailableError, TranslationCancelledError)
 from .logger import get_logger
@@ -24,12 +25,7 @@ logger = get_logger()
 class APIKeySlot:
     """Tek bir API anahtarının çalışma durumu ve genel kotaları."""
     key: str
-    models: List[str] = field(default_factory=lambda: [
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-3.7-flash",
-    ])
+    models: List[str] = field(default_factory=lambda: list(DEFAULT_GEMINI_MODELS))
     is_active: bool = True
     daily_requests: int = 0
     daily_limit: int = 2000
@@ -117,7 +113,7 @@ class APIKeyManager:
     OVERLOAD_BASE_COOLDOWN = 15.0
     OVERLOAD_MAX_COOLDOWN = 300.0
 
-    def __init__(self, key_entries: Optional[List[APIKeySlot]] = None, *, budget=None, log=None):
+    def __init__(self, key_entries: Optional[List[APIKeySlot]] = None, *, budget=None, log=None, rotate_keys: bool = True):
         self.logger = logger if log is None else log
         self.slots: List[APIKeySlot] = key_entries or []
         for slot in self.slots:
@@ -131,6 +127,9 @@ class APIKeyManager:
         self.budget = budget
         self._shared_waits = []
         self._overload_strikes: Dict[str, int] = {}
+        self.rotate_keys = bool(rotate_keys)
+        self._model_key_cursor: Dict[str, int] = {}
+        self._slot_indices: Dict[int, int] = {id(slot): idx for idx, slot in enumerate(self.slots)}
 
         self._build_configs()
 
@@ -221,7 +220,7 @@ class APIKeyManager:
         return min(waits, default=0.0)
 
     @classmethod
-    def from_config(cls, config, *, directory=None, log=None) -> "APIKeyManager":
+    def from_config(cls, config, *, directory=None, log=None, rotate_keys: bool = True) -> "APIKeyManager":
         from .api_budget import APIBudget
         from .config import get_platform_paths
         if directory is None:
@@ -231,7 +230,8 @@ class APIKeyManager:
             for entry in config.api_keys
         ]
         manager = cls(slots, budget=APIBudget(directory, config.rate_limit.rpm,
-                                            config.rate_limit.delay_between_requests), log=log)
+                                            config.rate_limit.delay_between_requests),
+                      log=log, rotate_keys=rotate_keys)
         limits = {entry.key: entry.model_daily_limits for entry in config.api_keys}
         for pair in manager.model_configs:
             pair.daily_limit = limits[pair.key].get(pair.model_name, pair.slot.daily_limit)
@@ -290,7 +290,19 @@ class APIKeyManager:
                 if preferred:
                     candidates = preferred
 
-            self._current = candidates[0]
+            selected = candidates[0]
+            if self.rotate_keys and len(self.slots) > 1:
+                top_priority = candidates[0].priority_index
+                same_tier = [c for c in candidates if c.priority_index == top_priority]
+                if len(same_tier) > 1:
+                    cursor = self._model_key_cursor.get(same_tier[0].model_name, 0) % len(self.slots)
+                    rotated = next(
+                        (c for c in same_tier if self._slot_indices.get(id(c.slot), 0) >= cursor),
+                        same_tier[0],
+                    )
+                    selected = rotated
+
+            self._current = selected
             return self._current
 
     async def get_next_async(
@@ -378,6 +390,10 @@ class APIKeyManager:
                 target.slot.increment()
                 target.slot.unknown_usage_requests += 1
                 target.requests_count += 1
+                if self.rotate_keys and len(self.slots) > 1:
+                    slot_idx = self._slot_indices.get(id(target.slot))
+                    if slot_idx is not None:
+                        self._model_key_cursor[target.model_name] = (slot_idx + 1) % len(self.slots)
                 return attempt
 
     def record_tokens(self, config: ModelConfig, tokens: Optional[int], attempt_id=None):

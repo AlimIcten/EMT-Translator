@@ -432,6 +432,29 @@ fun TranslateScreen(
                             )
                         }
                     }
+                    val modeShort = when (vm.modelMode) {
+                        "quota" -> "Kota"
+                        "custom" -> "Özel"
+                        else -> "Zeki"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.accentSoft)
+                            .clickable(enabled = !vm.progress.isRunning) {
+                                vm.changeModelMode(if (vm.modelMode == "quota") "quality" else "quota")
+                            }
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = modeShort,
+                            color = c.accentSoftOn,
+                            fontFamily = PlusJakartaSans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                        )
+                    }
                 }
                 if (vm.progress.isRunning) {
                     CompactPillButton(

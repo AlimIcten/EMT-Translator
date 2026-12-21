@@ -52,6 +52,7 @@ class CheckpointSummary:
     epub_status: str = "pending"
     export_status: str = "pending"
     chapter_key: str = ''
+    speaker_count: int = 0
 
     @property
     def progress_percent(self) -> float:
@@ -100,6 +101,7 @@ class TranslationState:
     epub_status: str = "pending"
     export_status: str = "pending"
     chapter_key: str = ''
+    paragraph_speakers: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     @property
     def progress_percent(self) -> float:
@@ -153,6 +155,7 @@ class TranslationState:
         migrated.setdefault("total_duration", 0.0)
         migrated.setdefault("api_calls", 0)
         migrated.setdefault("total_tokens", 0)
+        migrated.setdefault("paragraph_speakers", {})
         if raw_version < 3:
             # Eski dosya okurken değiştirilmez; ilk yazımda eski şema yedeklenir.
             title = migrated['translated_chapter_title']
@@ -262,6 +265,13 @@ class CheckpointManager:
         return self.checkpoint_dir / f'{safe_id}.schema{version}.backup.json'
 
     def _extract_summary_dict(self, state: TranslationState) -> Dict[str, Any]:
+        speakers = state.paragraph_speakers if isinstance(state.paragraph_speakers, dict) else {}
+        speaker_count = sum(
+            1 for v in speakers.values()
+            if isinstance(v, dict)
+            and str(v.get("speaker") or "").strip()
+            and str(v.get("status") or "suggested") != "rejected"
+        )
         return {
             "chapter_id": state.chapter_id,
             "chapter_title": state.chapter_title,
@@ -275,6 +285,7 @@ class CheckpointManager:
             "updated_at": state.updated_at,
             "created_at": state.created_at,
             "total_tokens": state.total_tokens,
+            "speaker_count": speaker_count,
             **{name: getattr(state, name) for name in (
                 'title_status', 'arc_title_status', 'text_status', 'epub_status', 'export_status', 'chapter_key')},
         }
@@ -539,6 +550,11 @@ class CheckpointManager:
         }.items():
             if not isinstance(getattr(state, name), str) or getattr(state, name) not in allowed:
                 raise CheckpointCorruptedError(f'Checkpoint {name} geçersiz')
+        if not isinstance(state.paragraph_speakers, dict) or any(
+            not isinstance(k, str) or not isinstance(v, dict)
+            for k, v in state.paragraph_speakers.items()
+        ):
+            raise CheckpointCorruptedError('Checkpoint paragraph_speakers geçersiz')
 
     @classmethod
     def _read_state(cls, path: Path, *, track_revision: bool = True) -> TranslationState:

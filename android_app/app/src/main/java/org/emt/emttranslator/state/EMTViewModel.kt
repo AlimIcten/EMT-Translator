@@ -131,9 +131,19 @@ class EMTViewModel(
         private set
     var galleryItems by mutableStateOf<List<GalleryItem>>(emptyList())
         private set
+    var galleryPartialVolumes by mutableStateOf<List<PartialVolumeInfo>>(emptyList())
+        private set
+    var galleryNeedsRefresh by mutableStateOf(false)
+        private set
     var galleryLoading by mutableStateOf(false)
         private set
     var galleryRefreshing by mutableStateOf(false)
+        private set
+    var taggingSpeakers by mutableStateOf(false)
+        private set
+    var discoveringModels by mutableStateOf(false)
+        private set
+    var modelMode by mutableStateOf("quality")
         private set
 
     // Glossary
@@ -233,6 +243,7 @@ class EMTViewModel(
             themeId = serverTheme
             readerThemeId = serverReaderTheme
             readerFontSize = res.optInt("ui_reader_font_size", 16)
+            modelMode = res.optString("model_mode", "quality").ifBlank { "quality" }
             selectedSource = res.optString("selected_source", "syosetu")
             selectedArc = res.optInt("selected_arc", 10)
             tocSource = res.optString("ui_toc_source", selectedSource)
@@ -301,9 +312,16 @@ class EMTViewModel(
                 galleryLoadedOnce = true
                 val res = bridge.getGalleryState(galleryArc, galleryVolume)
                 applyGalleryResponse(res)
+                if (galleryNeedsRefresh && !galleryRefreshing) {
+                    autoRefreshGalleryIfStale(galleryArc, galleryVolume)
+                }
             }
             delay(2800)
             checkAppUpdateSilent()
+            if (apiKeyCount > 0 && !progress.isRunning) {
+                delay(800)
+                autoRefreshModelsIfDue()
+            }
         }
     }
 
@@ -755,6 +773,7 @@ class EMTViewModel(
                         totalParagraphs = o.optInt("total_paragraphs", 0),
                         epubPath = o.optString("epub_path", ""),
                         errorBadge = o.optString("error_badge", ""),
+                        speakerCount = o.optInt("speaker_count", 0),
                     )
                 )
             }
@@ -778,7 +797,17 @@ class EMTViewModel(
             val blocks = ArrayList<ReaderBlock>(blocksArr.length())
             for (i in 0 until blocksArr.length()) {
                 val b = blocksArr.optJSONObject(i) ?: continue
-                blocks.add(ReaderBlock(b.optString("kind", "text"), b.optString("text", "")))
+                blocks.add(
+                    ReaderBlock(
+                        kind = b.optString("kind", "text"),
+                        text = b.optString("text", ""),
+                        paragraphIndex = b.optInt("paragraph_index", i),
+                        speaker = b.optString("speaker", ""),
+                        speakerConfidence = b.optDouble("speaker_confidence", 0.0).toFloat(),
+                        speakerReason = b.optString("speaker_reason", ""),
+                        speakerStatus = b.optString("speaker_status", ""),
+                    ),
+                )
             }
             reader = ReaderChapterState(
                 chapterId = res.optString("chapter_id", chapterId),
@@ -792,9 +821,77 @@ class EMTViewModel(
                 prevChapterId = res.optString("prev_chapter_id", ""),
                 nextChapterId = res.optString("next_chapter_id", ""),
                 epubPath = res.optString("epub_path", ""),
+                speakerCount = res.optInt("speaker_count", 0),
+                showSpeakers = res.optBoolean("show_speakers", true),
                 blocks = blocks,
                 isLoading = false,
             )
+        }
+    }
+
+    fun toggleReaderShowSpeakers() {
+        val next = !reader.showSpeakers
+        reader = reader.copy(showSpeakers = next)
+        viewModelScope.launch {
+            bridge.saveSetting("ui_reader_show_speakers", next.toString())
+        }
+    }
+
+    fun tagSpeakersForChapter(chapterId: String, force: Boolean = false, onFinished: () -> Unit = {}) {
+        if (taggingSpeakers || chapterId.isBlank()) return
+        if (progress.isRunning) {
+            emitToast("Aktif çeviri sürerken konuşmacı tespiti başlatılamaz.")
+            return
+        }
+        taggingSpeakers = true
+        emitToast("Konuşmacı isimleri zeki modelle aranıyor…")
+        viewModelScope.launch {
+            val res = bridge.tagChapterSpeakers(chapterId, force)
+            taggingSpeakers = false
+            if (res.optBoolean("ok", false)) {
+                val tagged = res.optInt("tagged_count", 0)
+                val totalDlg = res.optInt("dialogue_count", 0)
+                val usedModel = res.optString("model_used", "")
+                val suffix = if (usedModel.isNotBlank()) " · $usedModel" else ""
+                emitToast("$tagged/$totalDlg diyalog etiketlendi$suffix")
+                if (reader.chapterId == chapterId) {
+                    openReader(chapterId)
+                }
+                refreshLibrary()
+            } else {
+                emitToast(res.optString("error", "Konuşmacı tespiti başarısız"))
+            }
+            onFinished()
+        }
+    }
+
+    fun updateParagraphSpeaker(
+        chapterId: String,
+        paragraphIndex: Int,
+        action: String,
+        speakerName: String = "",
+    ) {
+        viewModelScope.launch {
+            val res = bridge.updateParagraphSpeaker(chapterId, paragraphIndex, action, speakerName)
+            if (res.optBoolean("ok", false)) {
+                val newName = res.optString("speaker", "")
+                val newStatus = res.optString("speaker_status", "")
+                if (reader.chapterId == chapterId) {
+                    val updatedBlocks = reader.blocks.map { blk ->
+                        if (blk.paragraphIndex == paragraphIndex) {
+                            blk.copy(speaker = newName, speakerStatus = newStatus)
+                        } else {
+                            blk
+                        }
+                    }
+                    val count = updatedBlocks.count { it.speaker.isNotBlank() && it.speakerStatus != "rejected" }
+                    reader = reader.copy(blocks = updatedBlocks, speakerCount = count)
+                }
+                refreshLibrary()
+                emitToast(if (action == "reject") "Konuşmacı etiketi gizlendi" else "Konuşmacı güncellendi")
+            } else {
+                emitToast(res.optString("error", "Konuşmacı güncellenemedi"))
+            }
         }
     }
 
@@ -832,12 +929,17 @@ class EMTViewModel(
         }
     }
 
-    fun exportChapterEpub(chapterId: String, silent: Boolean = false, onReady: (String) -> Unit = {}) {
+    fun exportChapterEpub(
+        chapterId: String,
+        silent: Boolean = false,
+        force: Boolean = false,
+        onReady: (String) -> Unit = {},
+    ) {
         viewModelScope.launch {
-            val res = bridge.exportEpub(chapterId)
+            val res = bridge.exportEpub(chapterId, force = force)
             if (res.optBoolean("ok", false)) {
                 val path = res.optString("epub_path", "")
-                if (!silent) emitToast("EPUB hazır")
+                if (!silent) emitToast(if (force) "EPUB güncellendi" else "EPUB hazır")
                 refreshLibrary()
                 if (path.isNotBlank()) onReady(path)
             } else {
@@ -908,6 +1010,9 @@ class EMTViewModel(
             if (galleryArc != reqArc || galleryVolume != reqVol) return@launch
             galleryLoading = false
             applyGalleryResponse(res)
+            if (galleryNeedsRefresh && !galleryRefreshing) {
+                autoRefreshGalleryIfStale(reqArc, reqVol)
+            }
         }
     }
 
@@ -923,6 +1028,21 @@ class EMTViewModel(
             if (galleryArc != reqArc || galleryVolume != reqVol) return@launch
             galleryLoading = false
             applyGalleryResponse(res)
+            if (galleryNeedsRefresh && !galleryRefreshing) {
+                autoRefreshGalleryIfStale(reqArc, reqVol)
+            }
+        }
+    }
+
+    private fun autoRefreshGalleryIfStale(arc: Int, volume: Int) {
+        if (galleryRefreshing) return
+        galleryRefreshing = true
+        viewModelScope.launch {
+            val res = bridge.refreshGallery(arc, volume, force = false)
+            galleryRefreshing = false
+            if (res.optBoolean("ok", false) && galleryArc == arc && galleryVolume == volume) {
+                applyGalleryResponse(res)
+            }
         }
     }
 
@@ -930,7 +1050,7 @@ class EMTViewModel(
         if (galleryRefreshing) return
         galleryRefreshing = true
         viewModelScope.launch {
-            val res = bridge.refreshGallery(galleryArc, galleryVolume)
+            val res = bridge.refreshGallery(galleryArc, galleryVolume, force = true)
             galleryRefreshing = false
             if (res.optBoolean("ok", false)) {
                 applyGalleryResponse(res)
@@ -973,6 +1093,23 @@ class EMTViewModel(
         galleryAvailableArcs = parseIntList(res.optJSONArray("available_arcs"), galleryAvailableArcs)
         galleryVolumes = parseIntList(res.optJSONArray("volumes"), emptyList())
         galleryCacheSizeText = res.optString("cache_size_text", "0 B")
+        galleryNeedsRefresh = res.optBoolean("needs_refresh", false)
+        val partialsArr = res.optJSONArray("partial_volumes") ?: JSONArray()
+        val partials = ArrayList<PartialVolumeInfo>(partialsArr.length())
+        for (i in 0 until partialsArr.length()) {
+            val p = partialsArr.optJSONObject(i) ?: continue
+            val vol = p.optInt("volume", 0)
+            if (vol > 0) {
+                partials.add(
+                    PartialVolumeInfo(
+                        volume = vol,
+                        availableCount = p.optInt("available_count", 0),
+                        missingCount = p.optInt("missing_count", 0),
+                    ),
+                )
+            }
+        }
+        galleryPartialVolumes = partials
         val arr = res.optJSONArray("items") ?: JSONArray()
         val list = ArrayList<GalleryItem>(arr.length())
         for (i in 0 until arr.length()) {
@@ -1222,6 +1359,8 @@ class EMTViewModel(
         themeId = parsed.uiTheme
         readerThemeId = parsed.uiReaderTheme
         readerFontSize = parsed.uiReaderFontSize
+        modelMode = parsed.modelMode
+        syncIdleActiveModel(parsed.models)
         apiKeyCount = parsed.apiKeys.size
         app.cacheUiPrefs(themeId = themeId, readerThemeId = readerThemeId, hasApiKeys = apiKeyCount > 0)
         settings = parsed.copy(
@@ -1303,8 +1442,121 @@ class EMTViewModel(
             if (res.optBoolean("ok", false)) {
                 val n = res.optInt("reopened", 0)
                 emitToast(if (n > 0) "$n model/anahtar engeli kaldırıldı" else "Kaldırılacak engel yok")
+                loadSettings()
             } else {
                 emitToast(res.optString("error", "Engeller sıfırlanamadı"))
+            }
+        }
+    }
+
+    private fun syncIdleActiveModel(models: List<String>) {
+        if (!progress.isRunning && models.isNotEmpty()) {
+            progress = progress.copy(activeModel = models.first())
+        }
+    }
+
+    private fun parseModelTiers(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return settings.modelTiers
+        val map = mutableMapOf<String, String>()
+        val it = obj.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            map[k] = obj.optString(k, "balanced")
+        }
+        return map
+    }
+
+    fun changeModelMode(mode: String) {
+        if (progress.isRunning) {
+            emitToast("Çeviri sürerken model modu değiştirilemez.")
+            return
+        }
+        viewModelScope.launch {
+            val res = bridge.setModelMode(mode)
+            if (res.optBoolean("ok", false)) {
+                val newMode = res.optString("model_mode", mode)
+                modelMode = newMode
+                val updatedModels = parseStringList(res.optJSONArray("models")).ifEmpty { settings.models }
+                syncIdleActiveModel(updatedModels)
+                settings = settings.copy(
+                    models = updatedModels,
+                    modelMode = newMode,
+                    modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                )
+                val label = when (newMode) {
+                    "quota" -> "Yüksek Kota modu"
+                    "custom" -> "Özel sıralama"
+                    else -> "Zeki (Kalite) modu"
+                }
+                emitToast("Model modu: $label")
+            } else {
+                emitToast(res.optString("error", "Model modu değiştirilemedi"))
+            }
+        }
+    }
+
+    fun setAutoUpdateModels(enabled: Boolean) {
+        settings = settings.copy(autoUpdateModels = enabled)
+        viewModelScope.launch {
+            bridge.saveSetting("auto_update_models", enabled.toString())
+        }
+    }
+
+    fun setAutoTagSpeakers(enabled: Boolean) {
+        settings = settings.copy(autoTagSpeakers = enabled)
+        viewModelScope.launch {
+            bridge.saveSetting("auto_tag_speakers", enabled.toString())
+        }
+    }
+
+    fun setIncludeSpeakersInEpub(enabled: Boolean) {
+        settings = settings.copy(includeSpeakersInEpub = enabled)
+        viewModelScope.launch {
+            bridge.saveSetting("include_speakers_in_epub", enabled.toString())
+        }
+    }
+
+    fun discoverModelsNow() {
+        if (discoveringModels) return
+        if (progress.isRunning) {
+            emitToast("Çeviri sürerken modeller taranamaz.")
+            return
+        }
+        discoveringModels = true
+        viewModelScope.launch {
+            val res = bridge.discoverModels(true)
+            discoveringModels = false
+            if (res.optBoolean("ok", false)) {
+                val newModels = parseStringList(res.optJSONArray("models"))
+                val probed = res.optInt("probed_count", 0)
+                val selected = res.optInt("selected_count", newModels.size)
+                val mergedModels = newModels.ifEmpty { settings.models }
+                syncIdleActiveModel(mergedModels)
+                settings = settings.copy(
+                    models = mergedModels,
+                    modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                    modelsLastDiscoveredAt = res.optString("last_checked_at", settings.modelsLastDiscoveredAt),
+                )
+                emitToast("$probed model tarandı — $selected aktif model güncellendi")
+            } else {
+                emitToast(res.optString("error", "Modeller taranamadı"))
+            }
+        }
+    }
+
+    private fun autoRefreshModelsIfDue() {
+        if (discoveringModels || progress.isRunning || apiKeyCount <= 0) return
+        viewModelScope.launch {
+            val res = bridge.autoRefreshModelsIfDue()
+            if (res.optBoolean("ok", false) && res.optBoolean("updated", false)) {
+                val newModels = parseStringList(res.optJSONArray("models"))
+                val mergedModels = newModels.ifEmpty { settings.models }
+                syncIdleActiveModel(mergedModels)
+                settings = settings.copy(
+                    models = mergedModels,
+                    modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                    modelsLastDiscoveredAt = res.optString("last_checked_at", settings.modelsLastDiscoveredAt),
+                )
             }
         }
     }
@@ -1326,6 +1578,13 @@ class EMTViewModel(
             if (!res.optBoolean("ok", false)) {
                 settings = settings.copy(models = prev)
                 emitToast(res.optString("error", "Model sırası kaydedilemedi"))
+            } else {
+                modelMode = res.optString("model_mode", "custom")
+                syncIdleActiveModel(list)
+                settings = settings.copy(
+                    modelMode = modelMode,
+                    modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                )
             }
         }
     }
@@ -1338,7 +1597,14 @@ class EMTViewModel(
         viewModelScope.launch {
             val res = bridge.addModel(modelName)
             if (res.optBoolean("ok", false)) {
-                settings = settings.copy(models = parseStringList(res.optJSONArray("models")))
+                modelMode = res.optString("model_mode", "custom")
+                val updatedModels = parseStringList(res.optJSONArray("models"))
+                syncIdleActiveModel(updatedModels)
+                settings = settings.copy(
+                    models = updatedModels,
+                    modelMode = modelMode,
+                    modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                )
                 emitToast("Model eklendi: ${modelName.trim()}")
             } else {
                 emitToast(res.optString("error", "Model eklenemedi"))
@@ -1354,7 +1620,12 @@ class EMTViewModel(
         viewModelScope.launch {
             val res = bridge.deleteModel(modelName)
             if (res.optBoolean("ok", false)) {
-                settings = settings.copy(models = parseStringList(res.optJSONArray("models")))
+                val updatedModels = parseStringList(res.optJSONArray("models"))
+                syncIdleActiveModel(updatedModels)
+                settings = settings.copy(
+                    models = updatedModels,
+                    modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                )
                 emitToast("Model kaldırıldı")
             } else {
                 emitToast(res.optString("error", "Model silinemedi"))
@@ -1370,7 +1641,14 @@ class EMTViewModel(
         viewModelScope.launch {
             val res = bridge.resetModels()
             if (res.optBoolean("ok", false)) {
-                settings = settings.copy(models = parseStringList(res.optJSONArray("models")))
+                modelMode = res.optString("model_mode", "quality")
+                val updatedModels = parseStringList(res.optJSONArray("models"))
+                syncIdleActiveModel(updatedModels)
+                settings = settings.copy(
+                    models = updatedModels,
+                    modelMode = modelMode,
+                    modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                )
                 emitToast("Varsayılan model listesi yüklendi")
             } else {
                 emitToast(res.optString("error", "Sıfırlanamadı"))
