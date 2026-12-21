@@ -112,6 +112,7 @@ class APIKeyManager:
 
     OVERLOAD_BASE_COOLDOWN = 15.0
     OVERLOAD_MAX_COOLDOWN = 300.0
+    DAILY_QUOTA_COOLDOWN = 1800.0
 
     def __init__(self, key_entries: Optional[List[APIKeySlot]] = None, *, budget=None, log=None, rotate_keys: bool = True):
         self.logger = logger if log is None else log
@@ -295,15 +296,39 @@ class APIKeyManager:
                 top_priority = candidates[0].priority_index
                 same_tier = [c for c in candidates if c.priority_index == top_priority]
                 if len(same_tier) > 1:
-                    cursor = self._model_key_cursor.get(same_tier[0].model_name, 0) % len(self.slots)
-                    rotated = next(
-                        (c for c in same_tier if self._slot_indices.get(id(c.slot), 0) >= cursor),
-                        same_tier[0],
-                    )
-                    selected = rotated
+                    pool = same_tier
+                    if self.budget is not None:
+                        from .model_discovery import default_model_rpm
+                        waits = self.budget.pair_rpm_waits([
+                            (c.key, c.model_name, default_model_rpm(c.model_name))
+                            for c in same_tier
+                        ])
+                        ready_now = [c for c, w in zip(same_tier, waits) if w <= 0.0]
+                        if ready_now:
+                            pool = ready_now
+                        else:
+                            # Tüm anahtarlar bu modelin RPM penceresindeyse 2. modele düşme;
+                            # en erken açılacak anahtarı bekle.
+                            min_idx = min(range(len(same_tier)), key=lambda i: waits[i])
+                            selected = same_tier[min_idx]
+                            pool = []
+                    if pool:
+                        cursor = self._model_key_cursor.get(pool[0].model_name, 0) % len(self.slots)
+                        rotated = next(
+                            (c for c in pool if self._slot_indices.get(id(c.slot), 0) >= cursor),
+                            pool[0],
+                        )
+                        selected = rotated
 
             self._current = selected
             return self._current
+
+    def has_immediately_ready_pair(self) -> bool:
+        """Return True when at least one active (key, model) pair can be tried immediately."""
+        self._refresh_cooldowns()
+        self._update_active_configs()
+        with self._usage_lock:
+            return bool(self._active_configs)
 
     async def get_next_async(
         self,
@@ -351,11 +376,14 @@ class APIKeyManager:
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError()
             return self.confirm_usage(config)
+        from .model_discovery import default_model_rpm
+        pair_rpm = default_model_rpm(config.model_name)
         while True:
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError()
             attempt, wait, unavailable = self.budget.reserve(
-                config.key, config.model_name, config.slot.daily_limit, config.daily_limit, cancel_event)
+                config.key, config.model_name, config.slot.daily_limit, config.daily_limit,
+                cancel_event, pair_rpm=pair_rpm)
             if unavailable:
                 raise APIPairUnavailableError()
             if attempt is not None:
@@ -369,6 +397,21 @@ class APIKeyManager:
             if not ready:
                 self._update_active_configs()
                 raise APIPairUnavailableError()
+            # Aynı modelde başka bir anahtar hemen hazırsa beklemeden ona geç.
+            if self.rotate_keys and len(self.slots) > 1 and pair_rpm is not None:
+                self._update_active_configs()
+                with self._usage_lock:
+                    siblings = [
+                        c for c in self._active_configs
+                        if c.model_name == config.model_name and c.key != config.key
+                    ]
+                if siblings:
+                    sib_waits = self.budget.pair_rpm_waits([
+                        (c.key, c.model_name, default_model_rpm(c.model_name))
+                        for c in siblings
+                    ])
+                    if any(w <= 0.0 for w in sib_waits):
+                        raise APIPairUnavailableError()
             await interruptible_sleep(min(wait, 0.5), cancel_event)
 
     def confirm_usage(self, config: Optional[ModelConfig] = None, *, reserved=False):
@@ -445,9 +488,14 @@ class APIKeyManager:
             self.mark_model_overloaded(config.model_name, error.retry_after, error.status_code)
             return
         if error.transient:
-            self.mark_rate_limited(config, cooldown=max(
-                error.retry_after, 60.0 if error.status_code == 429 else 5.0),
-                reason=f"HTTP {error.status_code}")
+            if getattr(error, "daily_quota_exhausted", False):
+                cooldown = max(error.retry_after, self.DAILY_QUOTA_COOLDOWN)
+                reason = "HTTP 429 Günlük Kota"
+            else:
+                cooldown = max(
+                    error.retry_after, 60.0 if error.status_code == 429 else 5.0)
+                reason = f"HTTP {error.status_code}"
+            self.mark_rate_limited(config, cooldown=cooldown, reason=reason)
         elif error.status_code == 401 or error.invalid_key:
             if self.budget is not None:
                 self.budget.block(config.key, config.model_name, disabled=True, whole_key=True)

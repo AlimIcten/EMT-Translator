@@ -188,7 +188,10 @@ class ErrorHandlingFixesTests(TestCase):
                     patch('src.config.get_platform_paths', return_value=(root,) * 5):
                 count = asyncio.run(toc.translate_missing_titles('wct', 10, cfg))
             self.assertEqual(count, 1)
-            self.assertEqual(seen_models, MODELS)
+            self.assertTrue(all('lite' not in m.lower() for m in seen_models))
+            self.assertEqual(seen_models[-1], 'gemini-3.7-flash')
+            self.assertIn('gemini-3.8-flash', seen_models)
+            self.assertEqual(seen_models[0], 'gemini-4-helium')
 
             # Tümü başarısız olursa sessizce 0 dönmek yerine TranslationError fırlatmalı.
             toc.data['wct']['10']['2'] = {'orig': 'Chapter 2: Fail', 'tr': '', 'url': 'https://example.org/2'}

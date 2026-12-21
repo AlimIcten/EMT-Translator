@@ -61,22 +61,33 @@ public final class UpdateCheckJobService extends JobService {
         return scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS;
     }
 
-    private boolean postNewChapterNotification(String title, String body) {
+    public static boolean postNewChapterNotification(Context context, String title, String body) {
         try {
-            NotificationManager manager = getSystemService(NotificationManager.class);
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
             if (manager == null || !manager.areNotificationsEnabled()) return false;
-            manager.createNotificationChannel(new NotificationChannel(
-                    CHANNEL_ID, "Yeni Bölüm Bildirimleri", NotificationManager.IMPORTANCE_DEFAULT));
-            Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
-            Bitmap largeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher_round);
-            Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
+            NotificationChannel ch = manager.getNotificationChannel(CHANNEL_ID);
+            if (ch == null) {
+                ch = new NotificationChannel(
+                        CHANNEL_ID, "Yeni Bölüm Bildirimleri", NotificationManager.IMPORTANCE_DEFAULT);
+                manager.createNotificationChannel(ch);
+                ch = manager.getNotificationChannel(CHANNEL_ID);
+            }
+            if (ch == null || ch.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                return false;
+            }
+            String safeTitle = (title != null && !title.isEmpty()) ? title : "Yeni Re:Zero Bölümü!";
+            String safeBody = (body != null && !body.isEmpty()) ? body : "Yeni bölüm yayınlandı.";
+            Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            Bitmap largeIcon = BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_launcher_round);
+            Notification.Builder builder = new Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_emt)
                     .setLargeIcon(largeIcon)
-                    .setContentTitle(title != null && !title.isEmpty() ? title : "Yeni Re:Zero Bölümü!")
-                    .setContentText(body != null ? body : "Yeni bölüm yayınlandı.")
+                    .setContentTitle(safeTitle)
+                    .setContentText(safeBody)
+                    .setStyle(new Notification.BigTextStyle().bigText(safeBody))
                     .setAutoCancel(true);
             if (launch != null) {
-                builder.setContentIntent(PendingIntent.getActivity(this, NOTIFICATION_ID, launch,
+                builder.setContentIntent(PendingIntent.getActivity(context, NOTIFICATION_ID, launch,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
             }
             manager.notify(NOTIFICATION_ID, builder.build());
@@ -111,7 +122,7 @@ public final class UpdateCheckJobService extends JobService {
                 if (res.optBoolean("ok", false) && res.optBoolean("has_new", false)) {
                     String title = res.optString("notification_title", "Yeni Re:Zero Bölümü!");
                     String body = res.optString("notification_body", res.optString("summary", ""));
-                    if (postNewChapterNotification(title, body)) {
+                    if (postNewChapterNotification(getApplicationContext(), title, body)) {
                         String ackRaw = bridge.callAttr("ack_new_chapter_notifications").toString();
                         JSONObject ackRes = new JSONObject(ackRaw);
                         if (!ackRes.optBoolean("ok", false)) {

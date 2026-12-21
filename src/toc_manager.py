@@ -370,6 +370,131 @@ class TOCManager:
             raise OSError('Tam fihrist kaydedilemedi; eski önbellek korundu')
         return self.get_cached_entries(src_key, arc_number)
 
+    def get_smart_translated_title(self, source: str, arc_number: int, chapter_key: str) -> str:
+        """Return cached Turkish chapter title ONLY if translated by a non-lite smart model."""
+        from .model_discovery import is_smart_model
+        with self._lock:
+            self._reload_if_changed()
+            self._ensure_identity()
+            src_key = self._source_key(source)
+            info = self.data.get(src_key, {}).get(str(int(arc_number)), {}).get(str(chapter_key), {})
+            if not isinstance(info, dict):
+                return ""
+            tr = str(info.get("tr") or "").strip()
+            model = str(info.get("title_model") or "").strip()
+            if not tr or not model or not is_smart_model(model) or has_untranslated_cjk(tr):
+                return ""
+            return format_fixed_turkish_title(str(chapter_key), tr)
+
+    def set_translated_title(
+        self,
+        source: str,
+        arc_number: int,
+        chapter_key: str,
+        translated_title: str,
+        *,
+        original_title: str = "",
+        title_model: str = "",
+    ) -> bool:
+        """Persist a chapter's translated title and model metadata without dropping TOC fields."""
+        clean_tr = str(translated_title or "").strip()
+        if not clean_tr:
+            return False
+        with self._lock, _settings_write_lock(self.cache_path):
+            self._reload_if_changed()
+            self._ensure_identity()
+            src_key = self._source_key(source)
+            arc_str = str(int(arc_number))
+            key_str = str(chapter_key)
+            arc_map = self.data.setdefault(src_key, {}).setdefault(arc_str, {})
+            entry = dict(arc_map.get(key_str) or {})
+            if not entry:
+                entry = {"orig": str(original_title or ""), "tr": "", "url": "", "date": ""}
+            elif original_title and not entry.get("orig"):
+                entry["orig"] = str(original_title)
+            entry["tr"] = format_fixed_turkish_title(key_str, clean_tr)
+            if title_model:
+                entry["title_model"] = str(title_model).strip()
+            arc_map[key_str] = entry
+            return self._save_locked()
+
+    def reset_translated_titles(
+        self,
+        source: Optional[str] = None,
+        arc_number: Optional[int] = None,
+        *,
+        legacy_only: bool = False,
+    ) -> int:
+        """Clear translated chapter titles while preserving TOC catalog, URLs, and chapter texts."""
+        from .model_discovery import is_smart_model
+        cleared = 0
+        with self._lock, _settings_write_lock(self.cache_path):
+            self._reload_if_changed()
+            self._ensure_identity()
+            sources = (self._source_key(source),) if source else ("wct", "syosetu")
+            target_arc = str(int(arc_number)) if arc_number is not None else None
+            for src_key in sources:
+                src_map = self.data.get(src_key)
+                if not isinstance(src_map, dict):
+                    continue
+                arc_keys = (target_arc,) if target_arc is not None else tuple(src_map.keys())
+                for a_key in arc_keys:
+                    arc_map = src_map.get(a_key)
+                    if not isinstance(arc_map, dict):
+                        continue
+                    for ch_key, info in arc_map.items():
+                        if not isinstance(info, dict):
+                            continue
+                        tr = str(info.get("tr") or "").strip()
+                        model = str(info.get("title_model") or "").strip()
+                        should_clear = False
+                        if legacy_only:
+                            if tr and (not model or not is_smart_model(model)):
+                                should_clear = True
+                        else:
+                            if tr or model:
+                                should_clear = True
+                        if should_clear:
+                            info["tr"] = ""
+                            info.pop("title_model", None)
+                            cleared += 1
+            if cleared > 0:
+                if not self._save_locked():
+                    raise OSError("Başlık çevirileri sıfırlanamadı; önbellek diske yazılamadı.")
+        return cleared
+
+    def _sync_titles_to_checkpoints(
+        self,
+        source: str,
+        arc_number: int,
+        updated_titles: Dict[str, str],
+        *,
+        config: Optional[Config] = None,
+        checkpoint_manager=None,
+    ) -> None:
+        if not updated_titles:
+            return
+        try:
+            cp_mgr = checkpoint_manager
+            if cp_mgr is None:
+                if self.services is not None:
+                    cp_mgr = self.services.checkpoint_manager()
+                else:
+                    from .checkpoint import CheckpointManager
+                    cp_dir = getattr(getattr(config, "output", None), "checkpoint_dir", None)
+                    if not cp_dir:
+                        return
+                    cp_mgr = CheckpointManager(cp_dir)
+            for ch_key, new_tr in updated_titles.items():
+                st = cp_mgr.load_chapter(arc_number, ch_key, source=source)
+                if st is not None and st.translated_chapter_title != new_tr:
+                    st.translated_chapter_title = new_tr
+                    st.title_status = "completed"
+                    st.epub_status = "pending"
+                    cp_mgr.save(st)
+        except Exception as exc:
+            self.logger.warning("Başlık checkpoint senkronizasyonu atlandı: %s", exc)
+
     @owned_job("toc-cache", lambda self: self.cache_path.parent)
     async def translate_missing_titles(
         self,
@@ -378,6 +503,7 @@ class TOCManager:
         config: Optional[Config] = None,
         progress_cb=None,
         cancel_event=None,
+        checkpoint_manager=None,
     ) -> int:
         if self.services is not None:
             cancel_event = self.services.cancellation(cancel_event)
@@ -406,11 +532,15 @@ class TOCManager:
         if not missing_keys:
             return 0
 
+        from . import config as _config_mod
+        from .model_discovery import build_smart_api_manager
+        data_dir = self.services.paths[1] if self.services is not None else _config_mod.get_platform_paths()[1]
+        api_mgr, _smart_models = build_smart_api_manager(
+            cfg, data_dir, log=self.logger, purpose="Bölüm başlığı çevirisi"
+        )
         if self.services is not None:
-            api_mgr = APIKeyManager.from_config(cfg, directory=self.services.paths[1], log=self.logger)
             limiter = self.services.rate_limiter
         else:
-            api_mgr = APIKeyManager.from_config(cfg)
             limiter = get_rate_limiter(cfg.rate_limit.rpm, cfg.rate_limit.delay_between_requests)
         post = self.services.post_json if self.services is not None else None
         client = GeminiClient(api_mgr, limiter, post=post if post is not None else lambda *a, **kw: _post_json_sync(*a, **kw))
@@ -457,8 +587,10 @@ class TOCManager:
             ctx_terms = glossary.get_compact_context("\n".join(raw_joined)) if glossary else ""
             sys_inst = (
                 "Sen Re:Zero web romanı çevirmenisin. Sana verilen numaralı bölüm başlıklarını "
-                "doğal ve akıcı bir Türkçeye çevir. Başlık metnine fazladan 'Bölüm X:' öneki ekleme; "
-                "yalnızca saf Türkçe başlığı [numara] Çeviri formatında döndür."
+                "doğal, yazım hatasız ve edebi bir Türkçeye çevir. Başlık metnine fazladan "
+                "'Bölüm X:' öneki ekleme; Japonca tırnak (『』/「」) bırakma, varsa lakapları "
+                "standart Türkçe tırnak (\"...\") içinde yaz. Yalnızca saf Türkçe başlığı "
+                "[numara] Çeviri formatında döndür."
             )
             if ctx_terms:
                 sys_inst += f"\n\n{ctx_terms}"
@@ -477,6 +609,7 @@ class TOCManager:
             failed_models = set()
             overloads = 0
             attempt = 0
+            updated_titles: Dict[str, str] = {}
             while attempt < max_attempts:
                 if not pending_indices:
                     break
@@ -513,7 +646,10 @@ class TOCManager:
                         if b_idx in pending_indices and not is_untranslated_output(
                                 strip_raw_title_prefix(arc_map[batch_k[b_idx]]["orig"]), tr_title, src_key):
                             target_k = batch_k[b_idx]
-                            arc_map[target_k]["tr"] = format_fixed_turkish_title(target_k, tr_title)
+                            fixed_title = format_fixed_turkish_title(target_k, tr_title)
+                            arc_map[target_k]["tr"] = fixed_title
+                            arc_map[target_k]["title_model"] = key_cfg.model_name
+                            updated_titles[target_k] = fixed_title
                             translated_count += 1
                             pending_indices.remove(b_idx)
                     if pending_indices and len(pending_indices) < pending_before and not self.save():
@@ -525,6 +661,11 @@ class TOCManager:
                     try:
                         if not self.save():
                             self.logger.error('Kesinti sırasında kısmi başlıklar kaydedilemedi.')
+                        elif updated_titles:
+                            self._sync_titles_to_checkpoints(
+                                src_key, arc_number, updated_titles,
+                                config=cfg, checkpoint_manager=checkpoint_manager,
+                            )
                     except Exception as save_exc:
                         self.logger.error('Kesinti sırasında kısmi başlık kaydı başarısız: %s', save_exc)
                     raise
@@ -536,9 +677,13 @@ class TOCManager:
                     continue
                 except RateLimitError as exc:
                     last_error = exc
-                    wait_s = limiter.report_rate_limit_error()
-                    if attempt + 1 < max_attempts:
-                        await interruptible_sleep(min(wait_s, 1.5), cancel_event)
+                    if api_mgr.has_immediately_ready_pair():
+                        if attempt + 1 < max_attempts:
+                            await interruptible_sleep(0.25, cancel_event)
+                    else:
+                        wait_s = limiter.report_rate_limit_error()
+                        if attempt + 1 < max_attempts:
+                            await interruptible_sleep(min(wait_s, 1.5), cancel_event)
                 except APIHTTPError as exc:
                     last_error = exc
                     self.logger.warning("Fihrist başlık HTTP hatası (%s): %s",
@@ -560,6 +705,11 @@ class TOCManager:
 
             if not self.save():
                 raise OSError('Başlıklar kaydedilemedi; fihristi yenileyip yeniden deneyin')
+            if updated_titles:
+                self._sync_titles_to_checkpoints(
+                    src_key, arc_number, updated_titles,
+                    config=cfg, checkpoint_manager=checkpoint_manager,
+                )
             if progress_cb:
                 progress_cb(min(start_i + batch_size, total_missing), total_missing)
 

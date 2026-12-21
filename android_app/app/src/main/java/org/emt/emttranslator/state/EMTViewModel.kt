@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import org.emt.background.TranslationForegroundService
+import org.emt.background.UpdateCheckJobService
 import org.emt.emttranslator.BuildConfig
 import org.emt.emttranslator.EMTApplication
 import org.emt.emttranslator.bridge.PythonBridge
@@ -281,6 +282,13 @@ class EMTViewModel(
                 rangeInput = resume.chapterKey
             }
             isBootstrapped = true
+            val updateHours = res.optInt("update_check_interval_hours", 0)
+            if (updateHours > 0) {
+                try {
+                    UpdateCheckJobService.schedule(app, updateHours.toLong() * 3600_000L)
+                } catch (_: Exception) {
+                }
+            }
             startStaggeredTabPrewarm()
         }
     }
@@ -673,6 +681,29 @@ class EMTViewModel(
                 refreshTocList()
             } else {
                 emitToast(res.optString("error", "Başlıklar çevrilemedi"))
+            }
+        }
+    }
+
+    fun resetTocTitles(resetAll: Boolean = false) {
+        if (progress.isRunning) {
+            emitToast("Aktif çeviri sürerken başlıklar sıfırlanamaz.")
+            return
+        }
+        viewModelScope.launch {
+            val res = bridge.resetTocTitles(tocSource, tocArc, resetAll)
+            if (res.optBoolean("ok", false)) {
+                val cleared = res.optInt("cleared", 0)
+                emitToast(
+                    if (cleared > 0) {
+                        "$cleared başlık çevirisi sıfırlandı (bölüm metinleri korundu)"
+                    } else {
+                        "Sıfırlanacak başlık çevirisi yok"
+                    }
+                )
+                refreshTocList()
+            } else {
+                emitToast(res.optString("error", "Başlık çevirileri sıfırlanamadı"))
             }
         }
     }
@@ -1466,6 +1497,18 @@ class EMTViewModel(
         return map
     }
 
+    private fun parseModelRpms(obj: JSONObject?): Map<String, Int> {
+        if (obj == null) return settings.modelRpms
+        val map = mutableMapOf<String, Int>()
+        val it = obj.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            val v = obj.optInt(k, 0)
+            if (v > 0) map[k] = v
+        }
+        return map
+    }
+
     fun changeModelMode(mode: String) {
         if (progress.isRunning) {
             emitToast("Çeviri sürerken model modu değiştirilemez.")
@@ -1482,6 +1525,7 @@ class EMTViewModel(
                     models = updatedModels,
                     modelMode = newMode,
                     modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                    modelRpms = parseModelRpms(res.optJSONObject("model_rpms")),
                 )
                 val label = when (newMode) {
                     "quota" -> "Yüksek Kota modu"
@@ -1535,6 +1579,7 @@ class EMTViewModel(
                 settings = settings.copy(
                     models = mergedModels,
                     modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                    modelRpms = parseModelRpms(res.optJSONObject("model_rpms")),
                     modelsLastDiscoveredAt = res.optString("last_checked_at", settings.modelsLastDiscoveredAt),
                 )
                 emitToast("$probed model tarandı — $selected aktif model güncellendi")
@@ -1555,6 +1600,7 @@ class EMTViewModel(
                 settings = settings.copy(
                     models = mergedModels,
                     modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                    modelRpms = parseModelRpms(res.optJSONObject("model_rpms")),
                     modelsLastDiscoveredAt = res.optString("last_checked_at", settings.modelsLastDiscoveredAt),
                 )
             }
@@ -1584,6 +1630,7 @@ class EMTViewModel(
                 settings = settings.copy(
                     modelMode = modelMode,
                     modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                    modelRpms = parseModelRpms(res.optJSONObject("model_rpms")),
                 )
             }
         }
@@ -1604,6 +1651,7 @@ class EMTViewModel(
                     models = updatedModels,
                     modelMode = modelMode,
                     modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                    modelRpms = parseModelRpms(res.optJSONObject("model_rpms")),
                 )
                 emitToast("Model eklendi: ${modelName.trim()}")
             } else {
@@ -1625,6 +1673,7 @@ class EMTViewModel(
                 settings = settings.copy(
                     models = updatedModels,
                     modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                    modelRpms = parseModelRpms(res.optJSONObject("model_rpms")),
                 )
                 emitToast("Model kaldırıldı")
             } else {
@@ -1648,6 +1697,7 @@ class EMTViewModel(
                     models = updatedModels,
                     modelMode = modelMode,
                     modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                    modelRpms = parseModelRpms(res.optJSONObject("model_rpms")),
                 )
                 emitToast("Varsayılan model listesi yüklendi")
             } else {

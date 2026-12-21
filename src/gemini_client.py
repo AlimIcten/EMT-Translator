@@ -62,9 +62,19 @@ def post_json_sync(url, params, payload, timeout=90.0):
         reason = ""
         try:
             error = json.loads(response_bytes).get("error", {})
-            if any(d.get("reason") == "API_KEY_INVALID" for d in error.get("details", [])
+            details = error.get("details", []) if isinstance(error, dict) else []
+            if any(d.get("reason") == "API_KEY_INVALID" for d in details
                    if isinstance(d, dict)):
                 reason = "API_KEY_INVALID"
+            elif status == 429 and isinstance(error, dict):
+                msg_low = str(error.get("message") or "").lower()
+                is_daily = any(
+                    "perday" in str(v.get("quotaId") or "").lower()
+                    for d in details if isinstance(d, dict)
+                    for v in (d.get("violations") or ()) if isinstance(v, dict)
+                )
+                if is_daily or any(tok in msg_low for tok in ("per day", "perday", "daily")):
+                    reason = "DAILY_QUOTA_EXHAUSTED"
         except (ValueError, UnicodeError, AttributeError, TypeError):
             pass
         raise APIHTTPError(status, parse_retry_after(retry), reason)
@@ -190,17 +200,24 @@ class GeminiClient:
     async def generate(self, key_config, payload, *, cancel_event=None,
                        timeout=90.0, fallback_payload=None):
         from urllib.parse import quote
+        from .model_discovery import default_model_rpm
         encoded_model = quote(key_config.model_name, safe="")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{encoded_model}:generateContent"
+        pair_key = f"{key_config.key_preview}:{key_config.model_name}"
+        pair_rpm = default_model_rpm(key_config.model_name)
         for variant in range(2 if fallback_payload is not None else 1):
             persistent = self.api_manager.budget is not None
             if not persistent:
-                await self.rate_limiter.acquire(cancel_event=cancel_event)
+                await self.rate_limiter.acquire(
+                    cancel_event=cancel_event,
+                    pair_key=pair_key,
+                    pair_rpm=pair_rpm,
+                )
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError()
             attempt_id = await self.api_manager.acquire_usage(key_config, cancel_event)
             if persistent:
-                self.rate_limiter.record_dispatch()
+                self.rate_limiter.record_dispatch(pair_key=pair_key)
             try:
                 data = await asyncio.to_thread(self.post, url, {"key": key_config.key}, payload, timeout)
                 self.api_manager.record_tokens(key_config, response_tokens(data), attempt_id)

@@ -144,7 +144,7 @@ class Phase1FallbackPayloadTests(unittest.IsolatedAsyncioTestCase):
                 return self._make_response("[1] Yeni Bir Başlangıç")
 
             with patch("src.rate_limiter._rate_limiter", None), \
-                 patch("src.toc_manager.APIKeyManager.from_config", return_value=mgr), \
+                 patch("src.model_discovery.build_smart_api_manager", return_value=(mgr, ["gemma-test"])), \
                  patch("src.toc_manager._post_json_sync", side_effect=fake_post):
                 from src.config import Config
                 cfg = Config(api_keys=["test-key-1"], models=["gemma-test"])

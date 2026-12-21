@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 from .state_file import StateFile
 from .tls import create_verified_context
 
-DEFAULT_GITHUB_REPO = "AlimIcten/ReZero_APKv3"
+DEFAULT_GITHUB_REPO = "AlimIcten/EMT-Translator"
 DEFAULT_CHECK_INTERVAL_SECONDS = 24 * 3600
 APP_UPDATE_STATE_SCHEMA = 1
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024

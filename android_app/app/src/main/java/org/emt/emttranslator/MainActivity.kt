@@ -236,6 +236,8 @@ class MainActivity : ComponentActivity() {
                     overlay = overlay,
                     onOverlayChange = { overlay = it },
                     onEnsureNotificationPermission = { ensureNotificationPermission() },
+                    onIsNotificationPermissionGranted = { isNotificationPermissionGranted() },
+                    onSendTestNotification = { sendTestNotification() },
                     onOpenExternalFile = { path -> openExternalEpub(path) },
                     onShareFile = { path -> shareLocalFile(path) },
                     onSaveImageToGallery = { path, title -> saveImageToGallery(path, title) },
@@ -253,6 +255,35 @@ class MainActivity : ComponentActivity() {
                     deviceInfoJson = buildDeviceInfoJson(),
                 )
             }
+        }
+    }
+
+    private fun isNotificationPermissionGranted(): Boolean {
+        val manager = getSystemService(android.app.NotificationManager::class.java)
+        val systemAllowed = manager?.areNotificationsEnabled() != false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED && systemAllowed
+        } else {
+            systemAllowed
+        }
+    }
+
+    private fun sendTestNotification() {
+        if (!isNotificationPermissionGranted()) {
+            ensureNotificationPermission()
+            viewModel.showMessage("Bildirim izni kapalı; izin verdikten sonra tekrar deneyin.")
+            return
+        }
+        val posted = UpdateCheckJobService.postNewChapterNotification(
+            this,
+            "EMT Translator · Bildirim Testi",
+            "Yeni bölüm ve çeviri tamamlandı bildirimleri bu kanalda çalışıyor.",
+        )
+        if (posted) {
+            viewModel.showMessage("Test bildirimi gönderildi.")
+        } else {
+            viewModel.showMessage("Bildirim kanalı kapalı görünüyor; sistem bildirim ayarlarını kontrol edin.")
         }
     }
 
@@ -573,6 +604,8 @@ private fun EMTAppShell(
     overlay: OverlayRoute,
     onOverlayChange: (OverlayRoute) -> Unit,
     onEnsureNotificationPermission: () -> Unit,
+    onIsNotificationPermissionGranted: () -> Boolean,
+    onSendTestNotification: () -> Unit,
     onOpenExternalFile: (String) -> Unit,
     onShareFile: (String) -> Unit,
     onSaveImageToGallery: (String, String) -> Unit,
@@ -777,6 +810,8 @@ private fun EMTAppShell(
                 onRequestBatteryOptimization = onRequestBatteryOptimization,
                 onIsBatteryOptimizationExempt = onIsBatteryOptimizationExempt,
                 onEnsureNotificationPermission = onEnsureNotificationPermission,
+                onIsNotificationPermissionGranted = onIsNotificationPermissionGranted,
+                onSendTestNotification = onSendTestNotification,
                 onOpenUrl = onOpenUrl,
                 onShareFile = onShareFile,
                 onRequestRestoreBackup = onRequestRestoreBackup,

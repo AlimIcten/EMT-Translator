@@ -176,15 +176,28 @@ KURALLAR:
         rate_limiter: RateLimiter,
         glossary: Optional[Glossary] = None,
         *, log=None, post=None, cancel_event=None,
+        smart_api_manager: Optional[APIKeyManager] = None,
     ):
         self.logger = logger if log is None else log
         self.default_cancel_event = cancel_event
         self.api_manager = api_manager
+        self.smart_api_manager = smart_api_manager
         self.rate_limiter = rate_limiter
         self.glossary = glossary
-        self.client = GeminiClient(api_manager, rate_limiter,
-                                   post=post if post is not None else lambda *a, **kw: _post_json_sync(*a, **kw))
+        self._post_fn = post if post is not None else lambda *a, **kw: _post_json_sync(*a, **kw)
+        self.client = GeminiClient(api_manager, rate_limiter, post=self._post_fn)
+        self._smart_client = (
+            GeminiClient(smart_api_manager, rate_limiter, post=self._post_fn)
+            if smart_api_manager is not None
+            else None
+        )
+        self.last_title_model: str = ""
         self.status_callback: Optional[Callable[[str], None]] = None
+
+    def _smart_pair_and_client(self):
+        if self.smart_api_manager is not None and self._smart_client is not None:
+            return self.smart_api_manager, self._smart_client
+        return self.api_manager, self.client
 
     def _notify(self, message: str):
         self.logger.info(message)
@@ -312,6 +325,8 @@ KURALLAR:
         key_config: APIKeyConfig,
         temperature: float = 0.3,
         cancel_event: Optional[Event] = None,
+        *,
+        client: Optional[GeminiClient] = None,
     ) -> Tuple[str, int]:
         """Gemini REST API'sine urllib üzerinden tüm modellerle %100 uyumlu asenkron istek gönderir."""
         cancel_event = combine_cancellation(self.default_cancel_event, cancel_event)
@@ -339,7 +354,8 @@ KURALLAR:
                 {"text": f"{system_instruction}\n\n---\n\n{prompt}"}]}],
             "generationConfig": {"temperature": temperature},
         }
-        data = await self.client.generate(
+        active_client = self.client if client is None else client
+        data = await active_client.generate(
             key_config, payload, cancel_event=cancel_event,
             fallback_payload=fallback_payload)
         return extract_text(data), response_tokens(data) or 0
@@ -388,15 +404,16 @@ KURALLAR:
             if compact:
                 sys_inst = f"{sys_inst}" + chr(10) + chr(10) + f"{compact}"
 
-        max_attempts = max(6, max(len(self.api_manager.model_configs), len(self.api_manager.keys) * 2))
-        overload_budget = self._overload_budget()
+        title_mgr, title_client = self._smart_pair_and_client()
+        max_attempts = max(6, max(len(title_mgr.model_configs), len(title_mgr.keys) * 2))
+        overload_budget = max(12, len({c.model_name for c in title_mgr.model_configs}) * 5)
         overloads = 0
         failed_models = set()
         attempt = 0
         while attempt < max_attempts:
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError(message="Başlık çevirisi durduruldu")
-            key_cfg = await self.api_manager.get_next_async(
+            key_cfg = await title_mgr.get_next_async(
                 is_fallback=(attempt > 0), cancel_event=cancel_event,
                 exclude_models=failed_models,
             )
@@ -410,6 +427,7 @@ KURALLAR:
                     key_cfg,
                     temperature=0.2,
                     cancel_event=cancel_event,
+                    client=title_client,
                 )
                 self.rate_limiter.report_success()
                 clean_title = translated.splitlines()[0].strip()
@@ -420,15 +438,20 @@ KURALLAR:
                 clean_title = strip_raw_title_prefix(clean_title) or clean_title.strip('"\'“”『』「」').strip()
                 if is_untranslated_output(core_text, clean_title, source_type):
                     raise EmptyResponseError(message="Başlık boş veya çevrilmeden döndü")
+                self.last_title_model = key_cfg.model_name
                 if not is_arc_title and chapter_key:
                     return format_fixed_turkish_title(chapter_key, clean_title)
                 return clean_title
             except RateLimitError as exc:
                 if key_cfg._cooldown_until <= time.monotonic():
-                    self.api_manager.mark_rate_limited(key_cfg, cooldown=max(60.0, exc.retry_after))
-                wait_s = self.rate_limiter.report_rate_limit_error()
-                self._notify(f"Kota (429): {key_cfg.model_name} -> Yedek modele geçiliyor ({wait_s:.0f}s)...")
-                delay = min(wait_s, 3.0)
+                    title_mgr.mark_rate_limited(key_cfg, cooldown=max(60.0, exc.retry_after))
+                if title_mgr.has_immediately_ready_pair():
+                    self._notify(f"Kota (429): {key_cfg.model_name} -> Sıradaki anahtar/modele hızlı geçiş...")
+                    delay = 0.25
+                else:
+                    wait_s = self.rate_limiter.report_rate_limit_error()
+                    self._notify(f"Kota (429): {key_cfg.model_name} -> Yedek modele geçiliyor ({wait_s:.0f}s)...")
+                    delay = min(wait_s, 3.0)
             except (TranslationCancelledError, APIBudgetError):
                 raise
             except APIPairUnavailableError:
@@ -600,12 +623,19 @@ KURALLAR:
                 last_error = e
                 if key_cfg._cooldown_until <= time.monotonic():
                     self.api_manager.mark_rate_limited(key_cfg, cooldown=max(60.0, e.retry_after))
-                wait_s = self.rate_limiter.report_rate_limit_error()
-                self._notify(
-                    f"Kota sınırı ({key_cfg.model_name} / ...{key_cfg.key[-4:]}) -> "
-                    f"Diğer anahtar/modele geçiliyor..."
-                )
-                delay = min(wait_s, 3.0)
+                if self.api_manager.has_immediately_ready_pair():
+                    self._notify(
+                        f"Kota sınırı ({key_cfg.model_name} / ...{key_cfg.key[-4:]}) -> "
+                        f"Diğer anahtar/modele hızlı geçiş..."
+                    )
+                    delay = 0.25
+                else:
+                    wait_s = self.rate_limiter.report_rate_limit_error()
+                    self._notify(
+                        f"Kota sınırı ({key_cfg.model_name} / ...{key_cfg.key[-4:]}) -> "
+                        f"Diğer anahtar/modele geçiliyor..."
+                    )
+                    delay = min(wait_s, 3.0)
 
             except (TranslationCancelledError, APIBudgetError):
                 raise
@@ -780,8 +810,9 @@ KURALLAR:
             "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1024},
         }
         try:
-            key_cfg = await self.api_manager.get_next_async(is_fallback=False, cancel_event=cancel_event)
-            resp = await self.client.generate(
+            smart_mgr, smart_client = self._smart_pair_and_client()
+            key_cfg = await smart_mgr.get_next_async(is_fallback=False, cancel_event=cancel_event)
+            resp = await smart_client.generate(
                 key_cfg, payload, cancel_event=cancel_event, timeout=30.0,
                 fallback_payload=fallback_payload,
             )
@@ -979,8 +1010,9 @@ KURALLAR:
         }
 
         try:
-            key_cfg = await self.api_manager.get_next_async(is_fallback=False, cancel_event=cancel_event)
-            resp = await self.client.generate(
+            smart_mgr, smart_client = self._smart_pair_and_client()
+            key_cfg = await smart_mgr.get_next_async(is_fallback=False, cancel_event=cancel_event)
+            resp = await smart_client.generate(
                 key_cfg, payload, cancel_event=cancel_event, timeout=40.0,
                 fallback_payload=fallback_payload,
             )
@@ -1009,11 +1041,22 @@ def create_translator(config: Optional[Config] = None, *, services=None) -> Gemi
     cfg = deepcopy(config or (services.get_config() if services is not None else get_config()))
     log = services.logger if services is not None else logger
     if services is not None:
-        api_manager = APIKeyManager.from_config(cfg, directory=services.paths[1], log=log)
+        data_dir = services.paths[1]
+        api_manager = APIKeyManager.from_config(cfg, directory=data_dir, log=log)
         rate_limiter = services.rate_limiter
     else:
+        from .config import get_platform_paths
+        data_dir = get_platform_paths()[1]
         api_manager = APIKeyManager.from_config(cfg)
         rate_limiter = get_rate_limiter(cfg.rate_limit.rpm, cfg.rate_limit.delay_between_requests)
+    smart_api_manager = None
+    try:
+        from .model_discovery import build_smart_api_manager
+        smart_api_manager, _ = build_smart_api_manager(
+            cfg, data_dir, log=log, purpose="Kalıcı başlık ve sözlük çevirisi"
+        )
+    except Exception:
+        smart_api_manager = None
     glossary = None
     if cfg.glossary.enabled:
         try:
@@ -1022,4 +1065,10 @@ def create_translator(config: Optional[Config] = None, *, services=None) -> Gemi
         except Exception as exc:
             log.warning(f"Sözlük yüklenemedi, sözlüksüz devam ediliyor: {exc}")
     options = {'log': log, 'post': services.post_json, 'cancel_event': services.cancel_event} if services is not None else {}
-    return GeminiTranslator(api_manager=api_manager, rate_limiter=rate_limiter, glossary=glossary, **options)
+    return GeminiTranslator(
+        api_manager=api_manager,
+        rate_limiter=rate_limiter,
+        glossary=glossary,
+        smart_api_manager=smart_api_manager,
+        **options,
+    )

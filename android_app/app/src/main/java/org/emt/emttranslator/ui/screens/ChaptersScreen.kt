@@ -26,12 +26,17 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.GTranslate
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -73,6 +78,8 @@ fun ChaptersScreen(
     val scope = rememberCoroutineScope()
     var showSelectorSheet by remember { mutableStateOf(false) }
     var detailChapter by remember { mutableStateOf<TocChapterItem?>(null) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var resetTitlesConfirmMode by remember { mutableStateOf<String?>(null) } // "arc" | "all"
 
     // Reset scroll position when switching TOC source or Arc
     LaunchedEffect(vm.tocSource, vm.tocArc) {
@@ -157,6 +164,55 @@ fun ChaptersScreen(
                             contentDescription = "Listeyi yenile",
                             tint = c.textSub,
                             modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Box {
+                    IconButton(
+                        onClick = { showOverflowMenu = true },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "Başlık seçenekleri",
+                            tint = c.textSub,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false },
+                        containerColor = c.surface,
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Bu Arc'ın Başlıklarını Sıfırla",
+                                    color = c.text,
+                                    fontFamily = PlusJakartaSans,
+                                    fontSize = 13.sp,
+                                )
+                            },
+                            enabled = !vm.progress.isRunning,
+                            onClick = {
+                                showOverflowMenu = false
+                                resetTitlesConfirmMode = "arc"
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Tüm Başlık Çevirilerini Sıfırla",
+                                    color = c.danger,
+                                    fontFamily = PlusJakartaSans,
+                                    fontSize = 13.sp,
+                                )
+                            },
+                            enabled = !vm.progress.isRunning,
+                            onClick = {
+                                showOverflowMenu = false
+                                resetTitlesConfirmMode = "all"
+                            },
                         )
                     }
                 }
@@ -547,5 +603,44 @@ fun ChaptersScreen(
                 }
             }
         }
+    }
+
+    resetTitlesConfirmMode?.let { mode ->
+        val isAll = mode == "all"
+        AlertDialog(
+            onDismissRequest = { resetTitlesConfirmMode = null },
+            containerColor = c.surface,
+            titleContentColor = c.text,
+            textContentColor = c.textSub,
+            title = {
+                Text(
+                    text = if (isAll) "Tüm Başlık Çevirileri Sıfırlansın mı?" else "Arc ${vm.tocArc} Başlıkları Sıfırlansın mı?",
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = "Çevrilmiş bölüm metinleri silinmez. Yalnızca kayıtlı bölüm başlığı çevirileri temizlenir; ardından çeviri düğmesiyle zeki model kullanarak yeniden çevirebilirsiniz.",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        resetTitlesConfirmMode = null
+                        vm.resetTocTitles(resetAll = isAll)
+                    },
+                ) {
+                    Text("Sıfırla", color = c.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetTitlesConfirmMode = null }) {
+                    Text("Vazgeç", color = c.textSub)
+                }
+            },
+        )
     }
 }

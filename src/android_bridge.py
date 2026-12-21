@@ -207,6 +207,17 @@ class EMTBridge:
             except OSError:
                 pass
 
+        # Tek seferlik yükseltme temizliği: eski / lite modelle çevrilmiş başlıkları
+        # bölüm metinlerine dokunmadan temizle ki zeki modelle yeniden çevrilebilsin.
+        title_mig_marker = self._root / ".toc_smart_titles_v1"
+        if not title_mig_marker.is_file() and (self._root / "chapter_titles_cache.json").is_file():
+            try:
+                from .toc_manager import TOCManager
+                TOCManager(self._root).reset_translated_titles(legacy_only=True)
+                title_mig_marker.write_text(__version__, encoding="utf-8")
+            except Exception:
+                pass
+
     def _all_api_keys(self, cfg=None) -> List[str]:
         c = cfg or self.session.get_config(reload=True)
         return [str(entry.key) for entry in getattr(c, "api_keys", ()) if getattr(entry, "key", "")]
@@ -305,6 +316,7 @@ class EMTBridge:
                 ui_reader_theme=str(settings.get("ui_reader_theme") or "same"),
                 ui_reader_font_size=int(settings.get("ui_reader_font_size") or 16),
                 model_mode=str(settings.get("model_mode") or "quality"),
+                update_check_interval_hours=int(settings.get("update_check_interval_hours", 0) or 0),
                 selected_source=source,
                 selected_arc=arc,
                 ui_toc_source=toc_source,
@@ -696,6 +708,22 @@ class EMTBridge:
                 f"API anahtar deposu okunamadı; Ayarlar'dan anahtarınızı yeniden ekleyin. ({exc})",
                 code="secret_storage_error",
             )
+        except Exception as exc:
+            return _json_err(str(exc))
+
+    def reset_toc_titles(self, source: str = "syosetu", arc: int = 10, reset_all: bool = False) -> str:
+        with self._lock:
+            if self._is_running:
+                return _json_err("Aktif çeviri sürerken başlıklar sıfırlanamaz.", code="busy")
+        try:
+            toc = self.session.get_toc_manager()
+            if reset_all:
+                cleared = toc.reset_translated_titles(source=None, arc_number=None, legacy_only=False)
+                return _json_ok(cleared=int(cleared), mode="all")
+            src = "wct" if str(source).lower() == "wct" else "syosetu"
+            arc_num = int(arc)
+            cleared = toc.reset_translated_titles(source=src, arc_number=arc_num, legacy_only=False)
+            return _json_ok(cleared=int(cleared), mode="arc", source=src, arc=arc_num)
         except Exception as exc:
             return _json_err(str(exc))
 
@@ -1335,15 +1363,17 @@ class EMTBridge:
 
     def audit_user_glossary(self) -> str:
         try:
-            from .api_manager import APIKeyManager
             from .glossary_audit import audit_user_glossary as _run_audit
+            from .model_discovery import build_smart_api_manager
 
             gl = self.session.get_glossary(path=str(self._root / "glossary.json"), lazy_patterns=True)
             cfg = self.session.get_config(reload=True)
             api_mgr = None
             if self._all_api_keys(cfg):
                 try:
-                    api_mgr = APIKeyManager.from_config(cfg, directory=self._root, log=self.session.logger)
+                    api_mgr, _ = build_smart_api_manager(
+                        cfg, self._root, log=self.session.logger, purpose="Özel sözlük denetimi"
+                    )
                 except Exception:
                     api_mgr = None
             report = asyncio.run(
@@ -1431,6 +1461,16 @@ class EMTBridge:
 
     # ---------------- SETTINGS & UPDATES ----------------
 
+    def _model_rpms(self, models: List[str], global_rpm: Optional[int] = None) -> Dict[str, int]:
+        from .model_discovery import effective_model_rpm
+        if global_rpm is None:
+            try:
+                settings = self.session.load_user_settings() or {}
+                global_rpm = int(settings.get("rpm", 12) or 12)
+            except Exception:
+                global_rpm = 12
+        return {m: effective_model_rpm(m, global_rpm) for m in models}
+
     def get_settings_snapshot(self) -> str:
         try:
             from .model_discovery import classify_model_tier
@@ -1470,6 +1510,7 @@ class EMTBridge:
                     "blocked_models_count": int(usage.get("blocked_models_count", 0) or 0),
                 })
             interval_hours = int(settings.get("update_check_interval_hours", 0) or 0)
+            rpm_val = int(settings.get("rpm", getattr(getattr(cfg, "rate_limit", None), "rpm", 12)) or 12)
             model_mode = str(settings.get("model_mode") or "quality").lower()
             if model_mode not in ("quality", "quota", "custom"):
                 model_mode = "quality"
@@ -1480,7 +1521,7 @@ class EMTBridge:
                 ui_theme=str(settings.get("ui_theme") or "emilia"),
                 ui_reader_theme=str(settings.get("ui_reader_theme") or "same"),
                 ui_reader_font_size=int(settings.get("ui_reader_font_size") or 16),
-                rpm=int(settings.get("rpm", getattr(getattr(cfg, "rate_limit", None), "rpm", 12)) or 12),
+                rpm=rpm_val,
                 update_check_interval_hours=interval_hours,
                 update_check_interval_label=get_interval_label(interval_hours),
                 interval_options=[{"hours": h, "label": lbl} for h, lbl in CHECK_INTERVAL_OPTIONS],
@@ -1491,6 +1532,7 @@ class EMTBridge:
                 auto_tag_speakers=bool(settings.get("auto_tag_speakers", False)),
                 include_speakers_in_epub=bool(settings.get("include_speakers_in_epub", True)),
                 model_tiers={m: classify_model_tier(m) for m in models},
+                model_rpms=self._model_rpms(models, rpm_val),
                 models_last_discovered_at=disc_mgr.get_last_checked_iso(),
             )
         except Exception as exc:
@@ -1607,6 +1649,7 @@ class EMTBridge:
                 models=cleaned,
                 model_mode="custom",
                 model_tiers={m: classify_model_tier(m) for m in cleaned},
+                model_rpms=self._model_rpms(cleaned),
             )
         except Exception as exc:
             return _json_err(str(exc))
@@ -1633,6 +1676,7 @@ class EMTBridge:
                 models=models,
                 model_mode=norm_mode,
                 model_tiers={m: classify_model_tier(m) for m in models},
+                model_rpms=self._model_rpms(models),
             )
         except Exception as exc:
             return _json_err(str(exc))
@@ -1671,6 +1715,7 @@ class EMTBridge:
                 models=models,
                 model_mode=mode,
                 model_tiers={m: classify_model_tier(m) for m in models},
+                model_rpms=self._model_rpms(models),
                 probed_count=int(res.get("probed_count") or 0),
                 selected_count=int(res.get("selected_count") or 0),
                 last_checked_at=str(res.get("last_checked_at") or ""),
@@ -1722,6 +1767,7 @@ class EMTBridge:
                 models=updated,
                 model_mode="custom",
                 model_tiers={m: classify_model_tier(m) for m in updated},
+                model_rpms=self._model_rpms(updated),
             )
         except Exception as exc:
             return _json_err(str(exc))
@@ -1747,6 +1793,7 @@ class EMTBridge:
             return _json_ok(
                 models=updated,
                 model_tiers={m: classify_model_tier(m) for m in updated},
+                model_rpms=self._model_rpms(updated),
             )
         except Exception as exc:
             return _json_err(str(exc))
@@ -1772,6 +1819,7 @@ class EMTBridge:
                 models=defaults,
                 model_mode=target_mode,
                 model_tiers={m: classify_model_tier(m) for m in defaults},
+                model_rpms=self._model_rpms(defaults),
             )
         except Exception as exc:
             return _json_err(str(exc))
@@ -1800,12 +1848,20 @@ class EMTBridge:
             if has_syo:
                 parts.append(f"Syosetu Arc {syo_arc} Blm {syo_latest}")
 
+            src_names = {"wct": "WCT", "syosetu": "Syosetu"}
             if parts:
                 summary = "Yeni bölüm: " + " · ".join(parts)
             elif new_count > 0:
                 summary = f"{new_count} yeni bölüm bulundu!"
             elif warnings:
-                summary = f"Kontrol uyarısı: {warnings[0]}"
+                warn_labels = [src_names.get(str(w).lower(), str(w).upper()) for w in warnings]
+                warn_txt = " ve ".join(warn_labels) + " kaynağına erişilemedi."
+                if "syosetu" not in [str(w).lower() for w in warnings] and syo_arc > 0 and syo_latest != "0":
+                    summary = f"Syosetu güncel (Arc {syo_arc} Blm {syo_latest}). {warn_txt}"
+                elif "wct" not in [str(w).lower() for w in warnings] and wct_arc > 0 and wct_latest != "0":
+                    summary = f"WCT güncel (Arc {wct_arc} Blm {wct_latest}). {warn_txt}"
+                else:
+                    summary = f"Kontrol uyarısı: {warn_txt}"
             else:
                 summary = "Yeni bölüm bulunamadı."
 

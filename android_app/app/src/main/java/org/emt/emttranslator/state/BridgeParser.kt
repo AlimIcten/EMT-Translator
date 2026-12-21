@@ -147,6 +147,16 @@ object BridgeParser {
                 tiersMap[k] = tiersObj.optString(k, "balanced")
             }
         }
+        val rpmsObj = res.optJSONObject("model_rpms")
+        val rpmsMap = mutableMapOf<String, Int>()
+        if (rpmsObj != null) {
+            val it = rpmsObj.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val v = rpmsObj.optInt(k, 0)
+                if (v > 0) rpmsMap[k] = v
+            }
+        }
         return SettingsState(
             version = res.optString("version", ""),
             uiTheme = res.optString("ui_theme", fallbackTheme).ifBlank { fallbackTheme },
@@ -163,6 +173,7 @@ object BridgeParser {
             autoTagSpeakers = res.optBoolean("auto_tag_speakers", false),
             includeSpeakersInEpub = res.optBoolean("include_speakers_in_epub", true),
             modelTiers = tiersMap,
+            modelRpms = rpmsMap,
             modelsLastDiscoveredAt = res.optString("models_last_discovered_at", ""),
         )
     }

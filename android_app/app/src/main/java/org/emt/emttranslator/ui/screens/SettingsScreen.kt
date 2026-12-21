@@ -82,6 +82,8 @@ fun SettingsScreen(
     onRequestBatteryOptimization: () -> Unit,
     onIsBatteryOptimizationExempt: () -> Boolean,
     onEnsureNotificationPermission: () -> Unit = {},
+    onIsNotificationPermissionGranted: () -> Boolean = { true },
+    onSendTestNotification: () -> Unit = {},
     onOpenUrl: (String) -> Unit,
     onShareFile: (String) -> Unit = {},
     onRequestRestoreBackup: () -> Unit = {},
@@ -99,20 +101,24 @@ fun SettingsScreen(
     var showAddModelSheet by remember { mutableStateOf(false) }
     var deleteKeyConfirm by remember { mutableStateOf<MaskedApiKey?>(null) }
     var deleteModelConfirm by remember { mutableStateOf<String?>(null) }
+    var resetAllTitlesConfirm by remember { mutableStateOf(false) }
     var newKeyText by remember { mutableStateOf("") }
     var showKeyPlain by remember { mutableStateOf(false) }
     var newModelText by remember { mutableStateOf("") }
     var batteryExempt by remember { mutableStateOf(onIsBatteryOptimizationExempt()) }
+    var notifGranted by remember { mutableStateOf(onIsNotificationPermissionGranted()) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(Unit) {
         vm.loadSettings()
         batteryExempt = onIsBatteryOptimizationExempt()
+        notifGranted = onIsNotificationPermissionGranted()
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 batteryExempt = onIsBatteryOptimizationExempt()
+                notifGranted = onIsNotificationPermissionGranted()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -328,7 +334,7 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("İstek Hızı (RPM)", color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text("Birden fazla anahtar varken aynı zeki modelde rotasyon yapılır; RPM'i anahtar sayısına göre artırabilirsiniz.", color = c.textSub, fontSize = 11.sp, lineHeight = 15.sp)
+                    Text("Zeki/Flash modeller anahtar başına otomatik 5 RPM, Lite modeller 15 RPM ile korunur.", color = c.textSub, fontSize = 11.sp, lineHeight = 15.sp)
                 }
                 Row(
                     modifier = Modifier
@@ -497,6 +503,7 @@ fun SettingsScreen(
                     "lite" -> "YÜKSEK KOTA"
                     else -> "DENGELİ"
                 }
+                val modelRpm = st.modelRpms[model] ?: if (model.contains("lite", ignoreCase = true)) 15 else 5
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -522,7 +529,7 @@ fun SettingsScreen(
                                 fontSize = 10.sp,
                             )
                             Text(
-                                text = tierLabel,
+                                text = "$tierLabel · $modelRpm RPM/anahtar",
                                 color = when (tier) {
                                     "smart" -> c.accent
                                     "lite" -> c.success
@@ -642,6 +649,16 @@ fun SettingsScreen(
             ThinDivider(Modifier.padding(horizontal = 20.dp))
 
             Text(
+                text = if (notifGranted) {
+                    "Bildirim izni: Açık (Yeni bölüm ve çeviri sonucu bildirimleri aktif)"
+                } else {
+                    "Bildirim izni: Kapalı — yeni bölüm uyarıları için izin verin"
+                },
+                color = if (notifGranted) c.success else c.warning,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+            Text(
                 text = if (batteryExempt) {
                     "Pil optimizasyonu: Muaf (Arka plan çeviri ve kontroller kararlı çalışır)"
                 } else {
@@ -649,7 +666,7 @@ fun SettingsScreen(
                 },
                 color = if (batteryExempt) c.success else c.textSub,
                 fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
             )
 
             Row(
@@ -670,6 +687,25 @@ fun SettingsScreen(
                     onClick = {
                         onRequestBatteryOptimization()
                         batteryExempt = onIsBatteryOptimizationExempt()
+                    },
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CompactPillButton(
+                    text = if (notifGranted) "Bildirim Testi" else "Bildirim İzni Ver",
+                    filled = false,
+                    onClick = {
+                        if (notifGranted) {
+                            onSendTestNotification()
+                        } else {
+                            onEnsureNotificationPermission()
+                            notifGranted = onIsNotificationPermissionGranted()
+                        }
                     },
                 )
             }
@@ -713,6 +749,7 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 CompactPillButton(
                     text = if (vm.diagnosticsBusy) "Rapor hazırlanıyor…" else "Tanılama Raporu Paylaş (.txt)",
@@ -723,6 +760,18 @@ fun SettingsScreen(
                             onShareDiagnosticsText(text)
                         }
                     },
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+            ) {
+                CompactPillButton(
+                    text = "Başlık Çevirilerini Sıfırla",
+                    filled = false,
+                    enabled = !vm.progress.isRunning,
+                    onClick = { resetAllTitlesConfirm = true },
                 )
             }
 
@@ -799,6 +848,38 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteModelConfirm = null }) {
+                    Text("Vazgeç", color = c.textSub)
+                }
+            },
+        )
+    }
+
+    if (resetAllTitlesConfirm) {
+        AlertDialog(
+            onDismissRequest = { resetAllTitlesConfirm = false },
+            containerColor = c.surface,
+            titleContentColor = c.text,
+            textContentColor = c.textSub,
+            title = { Text("Tüm Başlık Çevirileri Sıfırlansın mı?", fontFamily = PlusJakartaSans, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Çevrilmiş bölüm metinleri korunur. Yalnızca bölüm başlığı çevirileri temizlenir; Bölümler sekmesinden zeki modelle yeniden çevirebilirsiniz.",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        resetAllTitlesConfirm = false
+                        vm.resetTocTitles(resetAll = true)
+                    },
+                ) {
+                    Text("Sıfırla", color = c.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetAllTitlesConfirm = false }) {
                     Text("Vazgeç", color = c.textSub)
                 }
             },

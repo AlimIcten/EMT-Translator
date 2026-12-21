@@ -66,6 +66,11 @@ class APIBudget:
                         raise ValueError("invalid counter")
                 if "daily_tokens" in entry and (type(entry["daily_tokens"]) is not int or entry["daily_tokens"] < 0):
                     raise ValueError("invalid daily token counter")
+                if "window" in entry and (
+                    not isinstance(entry["window"], list)
+                    or not all(cls._number(n) for n in entry["window"])
+                ):
+                    raise ValueError("invalid pair window")
         if not isinstance(data["pending"], dict):
             raise ValueError("invalid pending requests")
         for attempt in data["pending"].values():
@@ -100,11 +105,12 @@ class APIBudget:
         day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
         entry = table.setdefault(identity, {"day": day, "daily": 0, "daily_tokens": 0,
                                            "requests": 0, "tokens": 0, "unknown": 0, "failed": 0,
-                                           "disabled": False, "until": 0.0})
+                                           "disabled": False, "until": 0.0, "window": []})
         if entry["day"] < day:
             entry["day"], entry["daily"], entry["daily_tokens"] = day, 0, 0
         else:
             entry.setdefault("daily_tokens", 0)
+        entry.setdefault("window", [])
         return entry
 
     def _availability(self, data, key, model, key_limit, pair_limit, now):
@@ -122,7 +128,28 @@ class APIBudget:
             now = self.clock()
             return [self._availability(data, *candidate, now) for candidate in candidates]
 
-    def reserve(self, key, model, key_limit=2000, pair_limit=2000, cancel_event=None):
+    def pair_rpm_waits(self, candidates):
+        """Return seconds until each (key, model, pair_rpm) pair can send within its 60s window."""
+        with self._transaction(write=False) as data:
+            now = self.clock()
+            waits = []
+            for key, model, pair_rpm in candidates:
+                if pair_rpm is None or pair_rpm <= 0:
+                    waits.append(0.0)
+                    continue
+                _, pair_id = self.identifiers(key, model)
+                entry = data["pairs"].get(pair_id)
+                if not entry:
+                    waits.append(0.0)
+                    continue
+                win = sorted(t for t in (entry.get("window") or ()) if now - t < 60)
+                if len(win) >= pair_rpm:
+                    waits.append(max(0.0, 60.0 - (now - win[-pair_rpm])))
+                else:
+                    waits.append(0.0)
+            return waits
+
+    def reserve(self, key, model, key_limit=2000, pair_limit=2000, cancel_event=None, *, pair_rpm=None):
         """Return (attempt_id, wait, unavailable); reserve immediately before POST."""
         with self._transaction(cancel_event=cancel_event) as data:
             now = self.clock()
@@ -137,14 +164,20 @@ class APIBudget:
                 wait = max(wait, 60 - (now - data["window"][-policy["rpm"]]))
             if data["last"] is not None:
                 wait = max(wait, policy["delay"] - (now - data["last"]))
+            key_id, pair_id = self.identifiers(key, model)
+            pair_entry = self._account(data["pairs"], pair_id, now)
+            pair_window = sorted(t for t in (pair_entry.get("window") or ()) if now - t < 60)
+            pair_entry["window"] = pair_window
+            if pair_rpm is not None and pair_rpm > 0 and len(pair_window) >= pair_rpm:
+                wait = max(wait, 60 - (now - pair_window[-pair_rpm]))
             if wait > 0:
                 return None, min(wait, 300.0), False
-            key_id, pair_id = self.identifiers(key, model)
             for table, identity in ((data["keys"], key_id), (data["pairs"], pair_id)):
                 entry = self._account(table, identity, now)
                 entry["daily"] += 1
                 entry["requests"] += 1
                 entry["unknown"] += 1
+            pair_entry["window"].append(now)
             data["last"] = now
             data["window"].append(now)
             # Old abandoned attempts retain their unknown counters; they no

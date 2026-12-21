@@ -27,8 +27,19 @@ public final class TranslationForegroundService extends Service {
     private static String owner;
     private static String state = "stopped";
     private static TranslationForegroundService instance;
+    private static Bitmap cachedLargeIcon;
+    private static String lastTitle = "";
+    private static String lastDetail = "";
+    private static int lastPercent = 0;
     private String serviceOwner;
     private PowerManager.WakeLock wakeLock;
+
+    private static synchronized Bitmap getLargeIcon(Context context) {
+        if (cachedLargeIcon == null || cachedLargeIcon.isRecycled()) {
+            cachedLargeIcon = BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_launcher_round);
+        }
+        return cachedLargeIcon;
+    }
 
     public static synchronized void begin(Context context, String token) {
         if (owner != null) {
@@ -36,6 +47,9 @@ public final class TranslationForegroundService extends Service {
         }
         owner = token;
         state = "starting";
+        lastTitle = "EMT Translator";
+        lastDetail = "Çeviri başlatılıyor…";
+        lastPercent = 0;
         try {
             Intent intent = new Intent(context, TranslationForegroundService.class);
             intent.putExtra("owner", token);
@@ -51,6 +65,11 @@ public final class TranslationForegroundService extends Service {
             if (owner == null || (!"running".equals(state) && !"starting".equals(state))) {
                 return;
             }
+            if (title != null && !title.isEmpty()) {
+                lastTitle = title;
+            }
+            lastDetail = detail != null ? detail : "";
+            lastPercent = Math.max(0, Math.min(100, percent));
         }
         try {
             NotificationManager manager = context.getSystemService(NotificationManager.class);
@@ -58,10 +77,9 @@ public final class TranslationForegroundService extends Service {
             manager.createNotificationChannel(new NotificationChannel(
                     CHANNEL, "Çeviri İlerlemesi", NotificationManager.IMPORTANCE_LOW));
             Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-            Bitmap largeIcon = BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_launcher_round);
             Notification.Builder builder = new Notification.Builder(context, CHANNEL)
                     .setSmallIcon(R.drawable.ic_stat_emt)
-                    .setLargeIcon(largeIcon)
+                    .setLargeIcon(getLargeIcon(context))
                     .setContentTitle(title != null && !title.isEmpty() ? title : "EMT Translator")
                     .setContentText(detail != null ? detail : "")
                     .setProgress(100, Math.max(0, Math.min(100, percent)), percent <= 0)
@@ -82,13 +100,14 @@ public final class TranslationForegroundService extends Service {
             if (manager == null) return;
             manager.createNotificationChannel(new NotificationChannel(
                     DONE_CHANNEL, "Çeviri Sonucu", NotificationManager.IMPORTANCE_DEFAULT));
+            String safeBody = body != null ? body : "";
             Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-            Bitmap largeIcon = BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_launcher_round);
             Notification.Builder builder = new Notification.Builder(context, DONE_CHANNEL)
                     .setSmallIcon(R.drawable.ic_stat_emt)
-                    .setLargeIcon(largeIcon)
+                    .setLargeIcon(getLargeIcon(context))
                     .setContentTitle(title != null && !title.isEmpty() ? title : "EMT Translator")
-                    .setContentText(body != null ? body : "")
+                    .setContentText(safeBody)
+                    .setStyle(new Notification.BigTextStyle().bigText(safeBody))
                     .setAutoCancel(true);
             if (launch != null) {
                 builder.setContentIntent(PendingIntent.getActivity(context, 1, launch,
@@ -110,6 +129,9 @@ public final class TranslationForegroundService extends Service {
             }
             owner = null;
             state = "stopped";
+            lastTitle = "";
+            lastDetail = "";
+            lastPercent = 0;
         }
         new Handler(Looper.getMainLooper()).post(() -> {
             synchronized (TranslationForegroundService.class) {
@@ -156,13 +178,21 @@ public final class TranslationForegroundService extends Service {
             manager.createNotificationChannel(new NotificationChannel(
                     CHANNEL, "Çeviri İlerlemesi", NotificationManager.IMPORTANCE_LOW));
         }
+        String title;
+        String detail;
+        int pct;
+        synchronized (TranslationForegroundService.class) {
+            title = (lastTitle != null && !lastTitle.isEmpty()) ? lastTitle : "EMT Translator";
+            detail = (lastDetail != null && !lastDetail.isEmpty()) ? lastDetail : "Çeviri sürüyor…";
+            pct = lastPercent;
+        }
         Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
-        Bitmap largeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher_round);
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_emt)
-                .setLargeIcon(largeIcon)
-                .setContentTitle("EMT Translator")
-                .setContentText("Çeviri sürüyor…")
+                .setLargeIcon(getLargeIcon(this))
+                .setContentTitle(title)
+                .setContentText(detail)
+                .setProgress(100, pct, pct <= 0)
                 .setOnlyAlertOnce(true)
                 .setOngoing(true);
         if (launch != null) {

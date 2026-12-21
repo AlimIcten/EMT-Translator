@@ -9,7 +9,7 @@ import asyncio
 import time
 from collections import deque
 from threading import Event, Lock
-from typing import Deque, Optional
+from typing import Deque, Dict, Optional
 
 from .exceptions import TranslationCancelledError
 from .logger import get_logger
@@ -40,6 +40,7 @@ class RateLimiter:
         self._base_delay = self.min_delay
         self._consecutive_429 = 0
         self._request_timestamps: Deque[float] = deque()
+        self._pair_timestamps: Dict[str, Deque[float]] = {}
         self._last_request_time: Optional[float] = None
         # Kivy işçileri farklı thread/event loop'larda çalışabilir. Kilit yalnız
         # kısa bellek işlemlerini kapsar; beklerken tutulmaz.
@@ -72,7 +73,23 @@ class RateLimiter:
             self.min_delay = max(self.min_delay, delay)
             return delay
 
-    async def acquire(self, cancel_event: Optional[Event] = None) -> float:
+    def _clean_pair_window(self, pair_key: str, now: float) -> Deque[float]:
+        win = self._pair_timestamps.get(pair_key)
+        if win is None:
+            win = deque()
+            self._pair_timestamps[pair_key] = win
+            return win
+        while win and (now - win[0]) >= 60.0:
+            win.popleft()
+        return win
+
+    async def acquire(
+        self,
+        cancel_event: Optional[Event] = None,
+        *,
+        pair_key: Optional[str] = None,
+        pair_rpm: Optional[int] = None,
+    ) -> float:
         """
         API isteği yapmadan önce hız sınırına göre gerekirse bekler.
         cancel_event tetiklenirse anında TranslationCancelledError fırlatır.
@@ -89,14 +106,22 @@ class RateLimiter:
                     # RPM düşürülünce yalnız en eski isteğin çıkması yetmez.
                     boundary = self._request_timestamps[-self.rpm]
                     rpm_wait = max(0.0, 60.0 - (now - boundary))
+                pair_wait = 0.0
+                pair_win: Optional[Deque[float]] = None
+                if pair_key and pair_rpm is not None and pair_rpm > 0:
+                    pair_win = self._clean_pair_window(pair_key, now)
+                    if len(pair_win) >= pair_rpm:
+                        pair_wait = max(0.0, 60.0 - (now - pair_win[-pair_rpm]))
                 delay_wait = 0.0
                 if self.min_delay > 0 and self._last_request_time is not None:
                     elapsed = now - self._last_request_time
                     if elapsed >= 0:
                         delay_wait = max(0.0, self.min_delay - elapsed)
-                wait_time = max(rpm_wait, delay_wait)
+                wait_time = max(rpm_wait, pair_wait, delay_wait)
                 if wait_time <= 0:
                     self._request_timestamps.append(now)
+                    if pair_win is not None:
+                        pair_win.append(now)
                     self._last_request_time = now
                     return max(0.0, now - started)
 
@@ -110,12 +135,14 @@ class RateLimiter:
             self._clean_window(time.monotonic())
             return max(0, self.rpm - len(self._request_timestamps))
 
-    def record_dispatch(self):
+    def record_dispatch(self, *, pair_key: Optional[str] = None):
         """Mirror a permit already granted by the persistent shared budget."""
         with self._lock:
             now = time.monotonic()
             self._clean_window(now)
             self._request_timestamps.append(now)
+            if pair_key:
+                self._clean_pair_window(pair_key, now).append(now)
             self._last_request_time = now
 
 

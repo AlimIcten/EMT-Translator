@@ -1148,7 +1148,10 @@ class GlossarySyncManager:
         glossary,
         cancel_event: Optional[threading.Event],
     ) -> Tuple[int, int]:
-        api_mgr = APIKeyManager.from_config(cfg, directory=self._data_dir, log=self.logger)
+        from .model_discovery import build_smart_api_manager
+        api_mgr, _smart_models = build_smart_api_manager(
+            cfg, self._data_dir, log=self.logger, purpose="Sözlük senkronizasyonu"
+        )
         limiter = self.session.rate_limiter
         if self._gemini_client_factory is not None:
             client = self._gemini_client_factory(api_mgr, limiter)

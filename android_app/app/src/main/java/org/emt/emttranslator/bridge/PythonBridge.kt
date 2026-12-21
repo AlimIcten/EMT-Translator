@@ -107,6 +107,9 @@ class PythonBridge(
     suspend fun translateTocTitles(source: String, arc: Int): JSONObject =
         callJson("translate_toc_titles", source, arc)
 
+    suspend fun resetTocTitles(source: String, arc: Int, resetAll: Boolean = false): JSONObject =
+        callJson("reset_toc_titles", source, arc, resetAll)
+
     suspend fun getLibraryEntries(filterMode: String = "all", query: String = ""): JSONObject =
         callJson("get_library_entries", filterMode, query)
 

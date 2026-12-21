@@ -98,7 +98,9 @@ class APIHTTPError(TranslationError):
     def __init__(self, status_code: int, retry_after: float = 0.0, reason: str = ""):
         self.status_code = status_code
         self.retry_after = max(0.0, retry_after)
-        self.invalid_key = reason == "API_KEY_INVALID"
+        self.reason = str(reason or "")
+        self.invalid_key = self.reason == "API_KEY_INVALID"
+        self.daily_quota_exhausted = (status_code == 429 and self.reason == "DAILY_QUOTA_EXHAUSTED")
         self.transient = status_code in (408, 429) or 500 <= status_code < 600
         code = {400: "MODEL_BAD_REQUEST", 401: "API_AUTH_FAILED",
                 403: "API_PERMISSION_DENIED", 404: "MODEL_NOT_FOUND",

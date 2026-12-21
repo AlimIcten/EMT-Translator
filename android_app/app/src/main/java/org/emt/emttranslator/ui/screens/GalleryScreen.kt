@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
@@ -90,6 +91,7 @@ fun GalleryScreen(
     val c = LocalEMTColors.current
     var showArcSheet by remember { mutableStateOf(false) }
     var showVolumeSheet by remember { mutableStateOf(false) }
+    var showPartialInfoSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (vm.galleryItems.isEmpty()) {
@@ -154,6 +156,19 @@ fun GalleryScreen(
                         )
                     }
                 }
+                if (vm.galleryPartialVolumes.isNotEmpty()) {
+                    IconButton(
+                        onClick = { showPartialInfoSheet = true },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = "Kısmi yayın bilgisi",
+                            tint = c.accent,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
                 IconButton(
                     enabled = !vm.galleryRefreshing,
                     onClick = { vm.refreshGalleryFromWeb() },
@@ -176,29 +191,6 @@ fun GalleryScreen(
             },
         )
         ThinDivider()
-
-        if (vm.galleryPartialVolumes.isNotEmpty()) {
-            val noticeText = vm.galleryPartialVolumes.joinToString("\n") { pv ->
-                "Cilt ${pv.volume} kısmi yayın: ${pv.availableCount} görsel hazır (kapak/renkli), ${pv.missingCount} çizim henüz Wiki'de yayınlanmadı — otomatik yenilenecek."
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.accentSoft)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    text = noticeText,
-                    color = c.accentSoftOn,
-                    fontFamily = PlusJakartaSans,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                )
-            }
-        }
 
         if ((vm.galleryLoading || vm.galleryRefreshing) && vm.galleryItems.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -417,6 +409,7 @@ fun GalleryScreen(
                 }
                 vm.galleryVolumes.forEach { vol ->
                     val active = vol == vm.galleryVolume
+                    val isPartial = vm.galleryPartialVolumes.any { it.volume == vol }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -426,18 +419,77 @@ fun GalleryScreen(
                             }
                             .padding(horizontal = 20.dp, vertical = 13.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "Cilt $vol",
-                            color = if (active) c.accent else c.text,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 15.sp,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Cilt $vol",
+                                color = if (active) c.accent else c.text,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 15.sp,
+                            )
+                            if (isPartial) {
+                                Text(
+                                    text = "Kısmi",
+                                    color = c.accentSoftOn,
+                                    fontFamily = PlusJakartaSans,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(c.accentSoft)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                         if (active) {
                             Text("Seçili", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showPartialInfoSheet && vm.galleryPartialVolumes.isNotEmpty()) {
+        EMTModalBottomSheet(onDismissRequest = { showPartialInfoSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .padding(bottom = 12.dp),
+            ) {
+                Text(
+                    text = "Kısmi Yayın Bilgisi",
+                    color = c.text,
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                vm.galleryPartialVolumes.forEach { pv ->
+                    Text(
+                        text = "Cilt ${pv.volume}: ${pv.availableCount} görsel hazır (kapak/renkli), ${pv.missingCount} çizim henüz Wiki'de yayınlanmadı. Eksikler belirli aralıklarla arka planda otomatik kontrol edilir.",
+                        color = c.textSub,
+                        fontFamily = PlusJakartaSans,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                Spacer(Modifier.height(6.dp))
+                CompactPillButton(
+                    text = if (vm.galleryRefreshing) "Yenileniyor…" else "Şimdi Yenile",
+                    enabled = !vm.galleryRefreshing,
+                    onClick = {
+                        showPartialInfoSheet = false
+                        vm.refreshGalleryFromWeb()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

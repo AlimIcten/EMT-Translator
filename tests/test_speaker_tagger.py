@@ -55,7 +55,7 @@ class SpeakerTaggerTests(unittest.TestCase):
 
             # If literally zero smart models exist anywhere, raise instead of falling back to lite
             from unittest.mock import patch
-            with patch("src.speaker_tagger.select_smart_models", return_value=[]):
+            with patch("src.model_discovery.select_smart_models", return_value=[]):
                 with self.assertRaises(TranslationError):
                     build_smart_speaker_api_manager(cfg, Path(tmp))
 

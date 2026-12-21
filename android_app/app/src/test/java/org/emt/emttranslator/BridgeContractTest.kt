@@ -151,12 +151,13 @@ class BridgeContractTest {
                 "failed_requests": 2,
                 "blocked_models_count": 1
               }],
-              "models": ["gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+              "models": ["gemini-4-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
               "model_mode": "quality",
               "auto_update_models": true,
               "auto_tag_speakers": true,
               "include_speakers_in_epub": true,
-              "model_tiers": {"gemini-4-hydrogen": "smart", "gemini-3.5-flash-lite": "lite"},
+              "model_tiers": {"gemini-4-helium": "smart", "gemini-4-hydrogen": "smart", "gemini-3.5-flash-lite": "lite"},
+              "model_rpms": {"gemini-4-helium": 5, "gemini-4-hydrogen": 5, "gemini-3.5-flash-lite": 15},
               "models_last_discovered_at": "2026-12-21T12:00:00+00:00"
             }
             """.trimIndent(),
@@ -173,11 +174,13 @@ class BridgeContractTest {
         assertEquals(12345, st.apiKeys[0].totalTokens)
         assertEquals(2, st.apiKeys[0].failedRequests)
         assertEquals(1, st.apiKeys[0].blockedModelsCount)
-        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.5-flash-lite"), st.models)
+        assertEquals(listOf("gemini-4-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"), st.models)
         assertEquals("quality", st.modelMode)
         assertTrue(st.autoUpdateModels)
         assertTrue(st.autoTagSpeakers)
-        assertEquals("smart", st.modelTiers["gemini-4-hydrogen"])
+        assertEquals("smart", st.modelTiers["gemini-4-helium"])
         assertEquals("lite", st.modelTiers["gemini-3.5-flash-lite"])
+        assertEquals(5, st.modelRpms["gemini-4-helium"])
+        assertEquals(15, st.modelRpms["gemini-3.5-flash-lite"])
     }
 }

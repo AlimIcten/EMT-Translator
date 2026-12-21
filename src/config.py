@@ -35,8 +35,8 @@ from .settings_coordinator import configuration_guard, SettingsTransaction
 from .secret_store import load_android_secret, save_android_secret
 
 DEFAULT_GEMINI_MODELS = [
-    "gemini-4-hydrogen",
     "gemini-4-helium",
+    "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
     "gemini-3.6-flash",

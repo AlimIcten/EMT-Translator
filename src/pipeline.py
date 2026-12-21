@@ -406,7 +406,11 @@ class TranslationPipeline:
                 self._invalidate_outputs(state)
                 settings_now = {}
                 try:
-                    settings_now = (self.services.load_user_settings() if self.services is not None else {}) or {}
+                    if self.services is not None:
+                        settings_now = self.services.load_user_settings() or {}
+                    else:
+                        from .config import load_user_settings
+                        settings_now = load_user_settings() or {}
                 except Exception:
                     settings_now = {}
                 include_speakers = bool(settings_now.get('include_speakers_in_epub', True))
@@ -731,31 +735,64 @@ class TranslationPipeline:
                     state.arc_title_status = 'failed'
                     self._mark_failed(state, f'Arc başlığı çevrilemedi: {e}')
 
-        # 4. Bölüm Başlığı Çevirisi
+        # 4. Bölüm Başlığı Çevirisi (önce akıllı modelle çevrilmiş TOC başlığını yeniden kullan)
         if not state.translated_chapter_title and state.chapter_title:
-            try:
-                self._check_cancelled()
-                title_res = await self.translator.translate_title(
-                    state.chapter_title,
-                    source_type=state.source_type,
-                    cancel_event=self.cancel_event,
-                    chapter_key=rel_key_str,
-                )
-                if not _valid_title(state.chapter_title, title_res, state.source_type):
-                    raise TranslationError('TITLE_TRANSLATION_FAILED', 'Bölüm başlığı geçerli çevrilmedi')
-                state.translated_chapter_title = title_res
+            toc_mgr = None
+            reused_toc_title = ""
+            if rel_key_str and state.arc_number > 0:
+                try:
+                    if self.services is not None:
+                        toc_mgr = self.services.get_toc_manager()
+                    else:
+                        from .config import get_platform_paths as _get_platform_paths
+                        from .toc_manager import TOCManager
+                        toc_mgr = TOCManager(_get_platform_paths()[1], log=self.logger)
+                    reused_toc_title = toc_mgr.get_smart_translated_title(
+                        state.source_type, state.arc_number, rel_key_str
+                    )
+                except Exception:
+                    reused_toc_title = ""
+            if reused_toc_title and _valid_title(state.chapter_title, reused_toc_title, state.source_type):
+                state.translated_chapter_title = reused_toc_title
                 state.title_status = 'completed'
                 self._invalidate_outputs(state)
                 self.checkpoint.save(state)
-            except (CheckpointError, APIBudgetError):
-                raise
-            except (TranslationCancelledError, AllKeysExhaustedError):
-                state.status = 'interrupted'
-                self.checkpoint.save(state)
-                raise
-            except Exception as e:
-                state.title_status = 'failed'
-                self._mark_failed(state, f'Bölüm başlığı çevrilemedi: {e}')
+            else:
+                try:
+                    self._check_cancelled()
+                    title_res = await self.translator.translate_title(
+                        state.chapter_title,
+                        source_type=state.source_type,
+                        cancel_event=self.cancel_event,
+                        chapter_key=rel_key_str,
+                    )
+                    if not _valid_title(state.chapter_title, title_res, state.source_type):
+                        raise TranslationError('TITLE_TRANSLATION_FAILED', 'Bölüm başlığı geçerli çevrilmedi')
+                    state.translated_chapter_title = title_res
+                    state.title_status = 'completed'
+                    self._invalidate_outputs(state)
+                    self.checkpoint.save(state)
+                    if toc_mgr is not None and rel_key_str and state.arc_number > 0:
+                        try:
+                            toc_mgr.set_translated_title(
+                                state.source_type,
+                                state.arc_number,
+                                rel_key_str,
+                                title_res,
+                                original_title=state.chapter_title,
+                                title_model=str(getattr(self.translator, "last_title_model", "") or ""),
+                            )
+                        except Exception as sync_exc:
+                            self.logger.debug("TOC başlığı geri yazılamadı: %s", sync_exc)
+                except (CheckpointError, APIBudgetError):
+                    raise
+                except (TranslationCancelledError, AllKeysExhaustedError):
+                    state.status = 'interrupted'
+                    self.checkpoint.save(state)
+                    raise
+                except Exception as e:
+                    state.title_status = 'failed'
+                    self._mark_failed(state, f'Bölüm başlığı çevrilemedi: {e}')
 
         # 5. Paragraf Çevirileri (Yalnızca Çevrilmemiş/Eksik Satırları Seçen Akıllı Mod)
         _sanitize_untranslated_in_state(state)
@@ -928,13 +965,23 @@ class TranslationPipeline:
 
         # 5.6 İsteğe bağlı otomatik konuşmacı tespiti (daima zeki model kullanır)
         try:
-            user_prefs = (self.services.load_user_settings() if self.services is not None else {}) or {}
+            if self.services is not None:
+                user_prefs = self.services.load_user_settings() or {}
+            else:
+                from .config import load_user_settings
+                user_prefs = load_user_settings() or {}
             if user_prefs.get("auto_tag_speakers", False) and (paragraphs_to_translate or not text_was_completed):
+                from .config import get_platform_paths as _get_platform_paths
                 from .speaker_tagger import tag_chapter_speakers
-                root_dir = self.services.paths[1] if self.services is not None else get_platform_paths()[1]
+                root_dir = self.services.paths[1] if self.services is not None else _get_platform_paths()[1]
                 post_fn = self.services.post_json if self.services is not None else None
                 limiter = self.services.rate_limiter if self.services is not None else self.translator.rate_limiter
                 self.notify_status("Konuşmacı isimleri tespit ediliyor (zeki model)...")
+                self.bg_manager.update_progress_notification(
+                    title=notif_head,
+                    body="Konuşmacı isimleri tespit ediliyor (zeki model)...",
+                    indeterminate=True,
+                )
                 res = await tag_chapter_speakers(
                     state,
                     config=self.config,
@@ -945,6 +992,9 @@ class TranslationPipeline:
                     cancel_event=self.cancel_event,
                     log=self.logger,
                 )
+                if int(res.get("tagged_count", 0) or 0) > 0:
+                    self._invalidate_outputs(state)
+                    self.checkpoint.save(state)
                 self.notify_status(
                     f"[Konuşmacı] {res.get('tagged_count', 0)}/{res.get('dialogue_count', 0)} diyalog etiketlendi "
                     f"({res.get('model_used') or '-'})"

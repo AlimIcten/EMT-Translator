@@ -164,47 +164,14 @@ def build_smart_speaker_api_manager(
     log=None,
 ) -> tuple[APIKeyManager, List[str]]:
     """Build an APIKeyManager restricted STRICTLY to non-lite smart models with key rotation."""
-    entries = [e for e in getattr(config, "api_keys", ()) if getattr(e, "key", "")]
-    if not entries:
-        raise TranslationError("NO_API_KEY", "Konuşmacı tespiti için en az bir Gemini API anahtarı gerekli.")
+    from .model_discovery import build_smart_api_manager
 
-    cached_models: List[str] = []
-    try:
-        cached_models = ModelDiscoveryManager(data_dir).get_cached_models()
-    except Exception:
-        cached_models = []
-
-    smart_models = select_smart_models(
-        list(getattr(config, "models", None) or ()),
-        cached_models=cached_models,
-        defaults=DEFAULT_GEMINI_MODELS,
-    )
-    if not smart_models:
-        raise TranslationError(
-            "NO_SMART_MODEL",
-            "Konuşmacı tespiti için lite olmayan zeki bir Gemini modeli bulunamadı.",
-        )
-
-    from .api_budget import APIBudget
-    slots = [
-        APIKeySlot(
-            key=entry.key,
-            models=list(smart_models),
-            daily_limit=getattr(entry, "daily_limit", 2000),
-        )
-        for entry in entries
-    ]
-    budget = APIBudget(
+    return build_smart_api_manager(
+        config,
         Path(data_dir),
-        getattr(getattr(config, "rate_limit", None), "rpm", 12),
-        getattr(getattr(config, "rate_limit", None), "delay_between_requests", 2.0),
+        log=log or logger,
+        purpose="Konuşmacı tespiti",
     )
-    mgr = APIKeyManager(slots, budget=budget, log=log or logger, rotate_keys=True)
-    limits = {entry.key: getattr(entry, "model_daily_limits", {}) for entry in entries}
-    for pair in mgr.model_configs:
-        pair.daily_limit = limits.get(pair.key, {}).get(pair.model_name, pair.slot.daily_limit)
-    mgr._update_active_configs()
-    return mgr, smart_models
 
 
 async def tag_chapter_speakers(

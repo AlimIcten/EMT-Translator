@@ -47,12 +47,33 @@ _TIER_WEIGHTS = (
     ("neon", 84),
     ("argon", 82),
     ("carbon", 80),
+    ("helium", 76),
     ("hydrogen", 74),
-    ("helium", 72),
     ("flash-lite", 50),
     ("lite", 50),
     ("flash", 68),
 )
+
+
+def default_model_rpm(model_name: str) -> Optional[int]:
+    """Return conservative per-(key, model) RPM cap, or None for synthetic non-Gemini names."""
+    name = (model_name or "").strip().lower()
+    if not name.startswith("gemini-"):
+        return None
+    if "lite" in name:
+        return 15
+    return 5
+
+
+def effective_model_rpm(model_name: str, global_rpm: int = 12) -> int:
+    """Return per-key RPM cap shown in UI (5 for smart/flash, 15 for lite, else global)."""
+    cap = default_model_rpm(model_name)
+    if cap is not None:
+        return cap
+    try:
+        return max(1, int(global_rpm or 12))
+    except (TypeError, ValueError):
+        return 12
 
 
 def _validate_gemini_url(url: str) -> str:
@@ -132,18 +153,89 @@ def select_smart_models(
     cached_models: Optional[Sequence[str]] = None,
     defaults: Optional[Sequence[str]] = None,
 ) -> List[str]:
-    """Return strictly non-lite models ranked smartest/newest first. Never returns a lite model."""
-    ordered: List[str] = []
+    """Return strictly non-lite models, preferring configured smart models then cached/default smart models."""
+    cfg_clean = list(dict.fromkeys(str(m).strip() for m in (configured_models or ()) if str(m).strip()))
+    if cfg_clean and not any(m.lower().startswith("gemini-") for m in cfg_clean):
+        return [m for m in cfg_clean if is_smart_model(m)]
+
     seen: set[str] = set()
-    for group in (configured_models or (), cached_models or (), defaults if defaults is not None else DEFAULT_GEMINI_MODELS):
+    configured_smart: List[str] = []
+    for name in cfg_clean:
+        if is_smart_model(name) and name not in seen:
+            seen.add(name)
+            configured_smart.append(name)
+    configured_smart.sort(key=score_gemini_model, reverse=True)
+
+    fallback_smart: List[str] = []
+    fallback_defaults = defaults if defaults is not None else DEFAULT_GEMINI_MODELS
+    for group in (cached_models or (), fallback_defaults):
         for raw in group:
             name = str(raw or "").strip()
             if not name or name in seen:
                 continue
             if is_smart_model(name):
                 seen.add(name)
-                ordered.append(name)
-    return sorted(ordered, key=score_gemini_model, reverse=True)
+                fallback_smart.append(name)
+    fallback_smart.sort(key=score_gemini_model, reverse=True)
+    return configured_smart + fallback_smart
+
+
+def build_smart_api_manager(
+    config: Any,
+    data_dir: Path,
+    *,
+    log=None,
+    purpose: str = "Bu işlem",
+):
+    """Build an APIKeyManager restricted STRICTLY to non-lite smart models with key rotation."""
+    from .api_budget import APIBudget
+    from .api_manager import APIKeyManager, APIKeySlot
+    from .exceptions import TranslationError
+
+    entries = [e for e in getattr(config, "api_keys", ()) if getattr(e, "key", "")]
+    if not entries:
+        raise TranslationError("NO_API_KEY", f"{purpose} için en az bir Gemini API anahtarı gerekli.")
+
+    cached_models: List[str] = []
+    try:
+        cached_models = ModelDiscoveryManager(data_dir).get_cached_models()
+    except Exception:
+        cached_models = []
+
+    configured = list(getattr(config, "models", None) or ())
+    if not configured and entries:
+        configured = list(getattr(entries[0], "models", None) or ())
+
+    smart_models = select_smart_models(
+        configured,
+        cached_models=cached_models,
+        defaults=DEFAULT_GEMINI_MODELS,
+    )
+    if not smart_models:
+        raise TranslationError(
+            "NO_SMART_MODEL",
+            f"{purpose} için lite olmayan zeki bir Gemini modeli bulunamadı.",
+        )
+
+    slots = [
+        APIKeySlot(
+            key=entry.key,
+            models=list(smart_models),
+            daily_limit=getattr(entry, "daily_limit", 2000),
+        )
+        for entry in entries
+    ]
+    budget = APIBudget(
+        Path(data_dir),
+        getattr(getattr(config, "rate_limit", None), "rpm", 12),
+        getattr(getattr(config, "rate_limit", None), "delay_between_requests", 2.0),
+    )
+    mgr = APIKeyManager(slots, budget=budget, log=log, rotate_keys=True)
+    limits = {entry.key: getattr(entry, "model_daily_limits", {}) for entry in entries}
+    for pair in mgr.model_configs:
+        pair.daily_limit = limits.get(pair.key, {}).get(pair.model_name, pair.slot.daily_limit)
+    mgr._update_active_configs()
+    return mgr, smart_models
 
 
 def _default_http_request(

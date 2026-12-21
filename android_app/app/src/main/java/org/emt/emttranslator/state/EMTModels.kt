@@ -176,6 +176,7 @@ data class SettingsState(
     val autoTagSpeakers: Boolean = false,
     val includeSpeakersInEpub: Boolean = true,
     val modelTiers: Map<String, String> = emptyMap(),
+    val modelRpms: Map<String, Int> = emptyMap(),
     val modelsLastDiscoveredAt: String = "",
     val isLoading: Boolean = false,
 )
