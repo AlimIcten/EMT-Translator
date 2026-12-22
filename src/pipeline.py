@@ -896,6 +896,20 @@ class TranslationPipeline:
                     self.logger.debug(f"Ön terim taraması atlandı: {exc}")
 
             try:
+                _tr_prefs = (
+                    (self.services.load_user_settings() or {})
+                    if self.services is not None
+                    else {}
+                )
+                _chunk_sz = _tr_prefs.get("translation_chunk_size")
+                _batch_ch = _tr_prefs.get("translation_batch_chars")
+                _think_lv = _tr_prefs.get("translation_thinking_level")
+                if _think_lv and hasattr(self.translator, "thinking_level"):
+                    self.translator.thinking_level = str(_think_lv).strip().lower()
+                if _chunk_sz and hasattr(self.translator, "default_chunk_size"):
+                    self.translator.default_chunk_size = int(_chunk_sz)
+                if _batch_ch and hasattr(self.translator, "default_batch_chars"):
+                    self.translator.default_batch_chars = int(_batch_ch)
                 await self.translator.translate_batch(
                     paragraphs_to_translate,
                     on_progress=on_progress,
@@ -991,6 +1005,8 @@ class TranslationPipeline:
                     post=post_fn,
                     cancel_event=self.cancel_event,
                     log=self.logger,
+                    window_size=int(user_prefs.get("speaker_window_size") or 80),
+                    thinking_level=str(user_prefs.get("translation_thinking_level") or "low"),
                 )
                 if int(res.get("tagged_count", 0) or 0) > 0:
                     self._invalidate_outputs(state)

@@ -184,9 +184,10 @@ async def tag_chapter_speakers(
     post: Optional[Callable] = None,
     cancel_event: Optional[Event] = None,
     log=None,
-    window_size: int = 70,
+    window_size: int = 80,
     force: bool = False,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
+    thinking_level: str = "low",
 ) -> Dict[str, Any]:
     """Identify speakers for dialogue paragraphs using strictly smart (non-lite) Gemini models."""
     active_log = log or logger
@@ -282,16 +283,29 @@ async def tag_chapter_speakers(
             + "Aşağıdaki Re:Zero bölüm kesitinde yalnızca [DİYALOG idx=...] satırları için konuşmacı önerisi üret:\n\n"
             + "\n".join(lines)
         )
+        gen_cfg: Dict[str, Any] = {
+            "temperature": 0.1,
+            "maxOutputTokens": 4096,
+        }
+        norm_thinking = str(thinking_level or "low").strip().lower()
+        if norm_thinking == "minimal":
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+        elif norm_thinking == "low":
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+
         payload = {
+            "systemInstruction": {"parts": [{"text": SPEAKER_SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": gen_cfg,
+        }
+        fallback_payload = {
             "systemInstruction": {"parts": [{"text": SPEAKER_SYSTEM_PROMPT}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "temperature": 0.1,
                 "maxOutputTokens": 4096,
-                "thinkingConfig": {"thinkingLevel": "LOW"},
             },
-        }
-        fallback_payload = {
+        } if "thinkingConfig" in gen_cfg else {
             "contents": [{"role": "user", "parts": [{"text": f"{SPEAKER_SYSTEM_PROMPT}\n\n{prompt}"}]}],
             "generationConfig": {
                 "temperature": 0.1,

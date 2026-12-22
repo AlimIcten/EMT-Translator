@@ -128,6 +128,10 @@ def normalize_settings(value):
         'auto_tag_speakers': boolean_value,
         'include_speakers_in_epub': boolean_value,
         'ui_reader_show_speakers': boolean_value,
+        'translation_thinking_level': _choice_value({'minimal', 'low', 'default'}),
+        'translation_batch_chars': lambda value, name: integer_value(value, name, minimum=1500, maximum=10000),
+        'translation_chunk_size': lambda value, name: integer_value(value, name, minimum=6, maximum=35),
+        'speaker_window_size': lambda value, name: integer_value(value, name, minimum=30, maximum=120),
     }
     for key, validate in validators.items():
         if key in data:

@@ -38,6 +38,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -46,9 +48,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.roundToInt
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -578,6 +584,220 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+
+            ThinDivider(Modifier.padding(top = 8.dp))
+
+            // SECTION: ÇEVİRİ & PERFORMANS
+            SectionHeader("ÇEVİRİ & PERFORMANS")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Grup boyutunu büyütmek ve düşünmeyi Düşük yapmak çeviriyi 2–4x hızlandırır, günlük istek kotasını korur. Özetleme/atlama görürseniz küçültün.",
+                    color = c.textMuted,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
+
+                // Thinking Level 3-option selector
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Düşünme (Thinking) Seviyesi",
+                        color = c.text,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp,
+                    )
+                    val thinkingOptions = listOf(
+                        Triple("low", "Düşük", "Önerilen"),
+                        Triple("minimal", "Minimal", "En Hızlı"),
+                        Triple("default", "Varsayılan", "Derin"),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        thinkingOptions.forEach { (id, title, sub) ->
+                            val selected = st.translationThinkingLevel == id
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) c.accentSoft else c.surface)
+                                    .border(
+                                        1.dp,
+                                        if (selected) c.accent else c.divider,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { vm.setTranslationThinkingLevel(id) }
+                                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = title,
+                                    color = if (selected) c.accent else c.text,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                )
+                                Text(
+                                    text = sub,
+                                    color = if (selected) c.accent else c.textMuted,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                        }
+                    }
+                    val thinkingDesc = when (st.translationThinkingLevel) {
+                        "minimal" -> "En düşük gecikme ve token tüketimi; akıcı ama karmaşık sahnelerde daha az muhakeme."
+                        "default" -> "Modelin varsayılan derin düşünmesi; yavaş yanıt ve yüksek düşünme gecikmesi."
+                        else -> "Helium/Hydrogen için dengeli: yüksek edebi kaliteyi korurken 2–3x daha hızlı yanıt."
+                    }
+                    Text(thinkingDesc, color = c.textMuted, fontSize = 11.sp, lineHeight = 15.sp)
+                }
+
+                // Batch Chars Slider
+                var batchCharsSlider by remember(st.translationBatchChars) {
+                    mutableFloatStateOf(st.translationBatchChars.toFloat())
+                }
+                val batchCharsDisplay = ((batchCharsSlider.roundToInt() + 250) / 500 * 500).coerceIn(1500, 10000)
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Grup Karakter Sınırı", color = c.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text(
+                            text = "${NumberFormat.getIntegerInstance(Locale("tr", "TR")).format(batchCharsDisplay)} karakter",
+                            color = c.accent,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Slider(
+                        value = batchCharsSlider,
+                        onValueChange = { batchCharsSlider = it },
+                        onValueChangeFinished = { vm.setTranslationBatchChars(batchCharsDisplay) },
+                        valueRange = 1500f..10000f,
+                        steps = 16,
+                        colors = SliderDefaults.colors(
+                            thumbColor = c.accent,
+                            activeTrackColor = c.accent,
+                            inactiveTrackColor = c.divider,
+                        ),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("1.500 (Güvenli)", color = c.textMuted, fontSize = 10.sp)
+                        Text("5.000 (Dengeli)", color = c.textMuted, fontSize = 10.sp)
+                        Text("10.000 (Az Kota)", color = c.textMuted, fontSize = 10.sp)
+                    }
+                }
+
+                // Chunk Size Slider
+                var chunkSizeSlider by remember(st.translationChunkSize) {
+                    mutableFloatStateOf(st.translationChunkSize.toFloat())
+                }
+                val chunkSizeDisplay = chunkSizeSlider.roundToInt().coerceIn(6, 35)
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Grup Maks. Paragraf", color = c.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text(
+                            text = "$chunkSizeDisplay paragraf",
+                            color = c.accent,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Slider(
+                        value = chunkSizeSlider,
+                        onValueChange = { chunkSizeSlider = it },
+                        onValueChangeFinished = { vm.setTranslationChunkSize(chunkSizeDisplay) },
+                        valueRange = 6f..35f,
+                        steps = 28,
+                        colors = SliderDefaults.colors(
+                            thumbColor = c.accent,
+                            activeTrackColor = c.accent,
+                            inactiveTrackColor = c.divider,
+                        ),
+                    )
+                }
+
+                // Speaker Window Size Slider
+                var speakerWinSlider by remember(st.speakerWindowSize) {
+                    mutableFloatStateOf(st.speakerWindowSize.toFloat())
+                }
+                val speakerWinDisplay = ((speakerWinSlider.roundToInt() + 5) / 10 * 10).coerceIn(30, 120)
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Konuşmacı Pencere Boyutu", color = c.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text(
+                            text = "$speakerWinDisplay paragraf",
+                            color = c.accent,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Slider(
+                        value = speakerWinSlider,
+                        onValueChange = { speakerWinSlider = it },
+                        onValueChangeFinished = { vm.setSpeakerWindowSize(speakerWinDisplay) },
+                        valueRange = 30f..120f,
+                        steps = 8,
+                        colors = SliderDefaults.colors(
+                            thumbColor = c.accent,
+                            activeTrackColor = c.accent,
+                            inactiveTrackColor = c.divider,
+                        ),
+                    )
+                }
+
+                // Live quota estimate + reset button
+                val estChunksByChars = ceil(12000.0 / batchCharsDisplay.toDouble()).toInt()
+                val estChunksByParas = ceil(145.0 / chunkSizeDisplay.toDouble()).toInt()
+                val estReqsPerChapter = max(estChunksByChars, estChunksByParas)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.divider, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Tahmini istek: ~$estReqsPerChapter grup / bölüm",
+                            color = c.text,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                        )
+                        Text(
+                            text = "5 bölüm ≈ ~${estReqsPerChapter * 5} çeviri isteği (~12K krk/blm)",
+                            color = c.textMuted,
+                            fontSize = 10.sp,
+                        )
+                    }
+                    CompactPillButton(
+                        text = "Sıfırla",
+                        filled = false,
+                        onClick = { vm.resetTranslationPerformanceDefaults() },
+                    )
                 }
             }
 

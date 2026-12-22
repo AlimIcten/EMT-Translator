@@ -1560,6 +1560,60 @@ class EMTViewModel(
         }
     }
 
+    fun setTranslationThinkingLevel(level: String) {
+        val norm = level.lowercase().takeIf { it in setOf("minimal", "low", "default") } ?: "low"
+        settings = settings.copy(translationThinkingLevel = norm)
+        viewModelScope.launch {
+            bridge.saveSetting("translation_thinking_level", JSONObject.quote(norm))
+            val label = when (norm) {
+                "minimal" -> "Minimal (En Hızlı)"
+                "default" -> "Varsayılan (Derin)"
+                else -> "Düşük (Önerilen)"
+            }
+            emitToast("Düşünme seviyesi: $label")
+        }
+    }
+
+    fun setTranslationBatchChars(chars: Int) {
+        val clamped = ((chars + 250) / 500 * 500).coerceIn(1500, 10000)
+        settings = settings.copy(translationBatchChars = clamped)
+        viewModelScope.launch {
+            bridge.saveSetting("translation_batch_chars", clamped.toString())
+        }
+    }
+
+    fun setTranslationChunkSize(size: Int) {
+        val clamped = size.coerceIn(6, 35)
+        settings = settings.copy(translationChunkSize = clamped)
+        viewModelScope.launch {
+            bridge.saveSetting("translation_chunk_size", clamped.toString())
+        }
+    }
+
+    fun setSpeakerWindowSize(window: Int) {
+        val clamped = ((window + 5) / 10 * 10).coerceIn(30, 120)
+        settings = settings.copy(speakerWindowSize = clamped)
+        viewModelScope.launch {
+            bridge.saveSetting("speaker_window_size", clamped.toString())
+        }
+    }
+
+    fun resetTranslationPerformanceDefaults() {
+        settings = settings.copy(
+            translationThinkingLevel = "low",
+            translationBatchChars = 5000,
+            translationChunkSize = 18,
+            speakerWindowSize = 80,
+        )
+        viewModelScope.launch {
+            bridge.saveSetting("translation_thinking_level", JSONObject.quote("low"))
+            bridge.saveSetting("translation_batch_chars", "5000")
+            bridge.saveSetting("translation_chunk_size", "18")
+            bridge.saveSetting("speaker_window_size", "80")
+            emitToast("Çeviri ve performans ayarları sıfırlandı")
+        }
+    }
+
     fun discoverModelsNow() {
         if (discoveringModels) return
         if (progress.isRunning) {

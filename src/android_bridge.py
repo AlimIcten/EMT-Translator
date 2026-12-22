@@ -960,6 +960,7 @@ class EMTBridge:
                 )
             if not self._all_api_keys(cfg):
                 return _json_err("Konuşmacı tespiti için Ayarlar'dan Gemini API anahtarı ekleyin.", code="no_api_key")
+            settings = self.session.load_user_settings() or {}
             result = asyncio.run(
                 _run_tagger(
                     state,
@@ -970,9 +971,10 @@ class EMTBridge:
                     post=getattr(self.session, "post_json", None),
                     log=self.session.logger,
                     force=bool(force),
+                    window_size=int(settings.get("speaker_window_size") or 80),
+                    thinking_level=str(settings.get("translation_thinking_level") or "low"),
                 )
             )
-            settings = self.session.load_user_settings() or {}
             if bool(settings.get("include_speakers_in_epub", True)) and state.is_complete:
                 out_dir = str(self._root / "output")
                 existing = get_epub_path(state, output_dir=out_dir, relative_chapter_number=state.chapter_key or None)
@@ -1531,6 +1533,10 @@ class EMTBridge:
                 auto_update_models=bool(settings.get("auto_update_models", True)),
                 auto_tag_speakers=bool(settings.get("auto_tag_speakers", False)),
                 include_speakers_in_epub=bool(settings.get("include_speakers_in_epub", True)),
+                translation_thinking_level=str(settings.get("translation_thinking_level") or "low"),
+                translation_batch_chars=int(settings.get("translation_batch_chars") or 5000),
+                translation_chunk_size=int(settings.get("translation_chunk_size") or 18),
+                speaker_window_size=int(settings.get("speaker_window_size") or 80),
                 model_tiers={m: classify_model_tier(m) for m in models},
                 model_rpms=self._model_rpms(models, rpm_val),
                 models_last_discovered_at=disc_mgr.get_last_checked_iso(),

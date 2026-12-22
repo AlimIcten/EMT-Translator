@@ -156,6 +156,10 @@ class BridgeContractTest {
               "auto_update_models": true,
               "auto_tag_speakers": true,
               "include_speakers_in_epub": true,
+              "translation_thinking_level": "minimal",
+              "translation_batch_chars": 7500,
+              "translation_chunk_size": 24,
+              "speaker_window_size": 100,
               "model_tiers": {"gemini-4-helium": "smart", "gemini-4-hydrogen": "smart", "gemini-3.5-flash-lite": "lite"},
               "model_rpms": {"gemini-4-helium": 5, "gemini-4-hydrogen": 5, "gemini-3.5-flash-lite": 15},
               "models_last_discovered_at": "2026-12-21T12:00:00+00:00"
@@ -178,6 +182,10 @@ class BridgeContractTest {
         assertEquals("quality", st.modelMode)
         assertTrue(st.autoUpdateModels)
         assertTrue(st.autoTagSpeakers)
+        assertEquals("minimal", st.translationThinkingLevel)
+        assertEquals(7500, st.translationBatchChars)
+        assertEquals(24, st.translationChunkSize)
+        assertEquals(100, st.speakerWindowSize)
         assertEquals("smart", st.modelTiers["gemini-4-helium"])
         assertEquals("lite", st.modelTiers["gemini-3.5-flash-lite"])
         assertEquals(5, st.modelRpms["gemini-4-helium"])

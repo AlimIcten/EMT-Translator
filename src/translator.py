@@ -169,6 +169,23 @@ KURALLAR:
 3. Sana gönderilen numaralı "[1] ...", "[2] ..." satır formatını birebir koruyarak sadece çeviriyi döndür; fazladan açıklama yazma."""
 
     SEPARATOR_PATTERN = SEPARATOR_PATTERN
+    DEFAULT_THINKING_LEVEL = "low"
+    DEFAULT_CHUNK_SIZE = 18
+    DEFAULT_BATCH_CHARS = 5000
+
+    @staticmethod
+    def _normalize_thinking_level(level: Optional[str]) -> str:
+        norm = str(level or "low").strip().lower()
+        return norm if norm in ("minimal", "low", "default") else "low"
+
+    @classmethod
+    def _thinking_config(cls, level: Optional[str]) -> Optional[Dict[str, str]]:
+        norm = cls._normalize_thinking_level(level)
+        if norm == "minimal":
+            return {"thinkingLevel": "MINIMAL"}
+        if norm == "low":
+            return {"thinkingLevel": "LOW"}
+        return None
 
     def __init__(
         self,
@@ -177,6 +194,9 @@ KURALLAR:
         glossary: Optional[Glossary] = None,
         *, log=None, post=None, cancel_event=None,
         smart_api_manager: Optional[APIKeyManager] = None,
+        thinking_level: str = DEFAULT_THINKING_LEVEL,
+        default_chunk_size: int = DEFAULT_CHUNK_SIZE,
+        default_batch_chars: int = DEFAULT_BATCH_CHARS,
     ):
         self.logger = logger if log is None else log
         self.default_cancel_event = cancel_event
@@ -184,6 +204,9 @@ KURALLAR:
         self.smart_api_manager = smart_api_manager
         self.rate_limiter = rate_limiter
         self.glossary = glossary
+        self.thinking_level = self._normalize_thinking_level(thinking_level)
+        self.default_chunk_size = max(6, min(35, int(default_chunk_size or self.DEFAULT_CHUNK_SIZE)))
+        self.default_batch_chars = max(1500, min(10000, int(default_batch_chars or self.DEFAULT_BATCH_CHARS)))
         self._post_fn = post if post is not None else lambda *a, **kw: _post_json_sync(*a, **kw)
         self.client = GeminiClient(api_manager, rate_limiter, post=self._post_fn)
         self._smart_client = (
@@ -327,32 +350,47 @@ KURALLAR:
         cancel_event: Optional[Event] = None,
         *,
         client: Optional[GeminiClient] = None,
+        max_output_tokens: Optional[int] = None,
     ) -> Tuple[str, int]:
         """Gemini REST API'sine urllib üzerinden tüm modellerle %100 uyumlu asenkron istek gönderir."""
         cancel_event = combine_cancellation(self.default_cancel_event, cancel_event)
         if cancel_event and cancel_event.is_set():
             raise TranslationCancelledError(message="Çeviri API çağrısı öncesinde durduruldu")
 
-        # Standart, tüm Gemini modelleriyle %100 uyumlu temiz payload (thinkingConfig kaldırıldı)
+        out_tokens = (
+            int(max_output_tokens)
+            if max_output_tokens is not None
+            else (16384 if self.default_batch_chars >= 4000 else 8192)
+        )
+        gen_cfg: Dict[str, Any] = {
+            "temperature": temperature,
+            "maxOutputTokens": out_tokens,
+        }
+        thinking_cfg = self._thinking_config(self.thinking_level)
+        if thinking_cfg is not None:
+            gen_cfg["thinkingConfig"] = thinking_cfg
+
+        safety = [
+            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+        ]
         payload = {
             "systemInstruction": {"parts": [{"text": system_instruction}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": temperature,
-                "maxOutputTokens": 8192,
-            },
-            "safetySettings": [
-                {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-            ],
+            "generationConfig": gen_cfg,
+            "safetySettings": safety,
         }
 
         fallback_payload = {
             "contents": [{"role": "user", "parts": [
                 {"text": f"{system_instruction}\n\n---\n\n{prompt}"}]}],
-            "generationConfig": {"temperature": temperature},
+            "generationConfig": {
+                "temperature": temperature,
+                "maxOutputTokens": out_tokens,
+            },
+            "safetySettings": safety,
         }
         active_client = self.client if client is None else client
         data = await active_client.generate(
@@ -836,9 +874,10 @@ KURALLAR:
         paragraphs: List[str],
         on_progress: Optional[Callable[[int, int, TranslationResult], None]] = None,
         source_type: str = "syosetu",
-        chunk_size: int = 12,
+        chunk_size: Optional[int] = None,
         on_chunk_done: Optional[Callable[[List[Tuple[int, TranslationResult]]], None]] = None,
         cancel_event: Optional[Event] = None,
+        max_chars: Optional[int] = None,
     ) -> List[TranslationResult]:
         """Paragrafları gruplar (chunk) halinde çevirir ve her chunk sonunda anlık callback tetikler."""
         cancel_event = combine_cancellation(self.default_cancel_event, cancel_event)
@@ -848,7 +887,11 @@ KURALLAR:
         if cancel_event and cancel_event.is_set():
             raise TranslationCancelledError(message="Çeviri başlatılırken durduruldu")
 
-        chunks, separator_items = self._build_smart_chunks(paragraphs, chunk_size=chunk_size)
+        eff_chunk_size = self.default_chunk_size if chunk_size is None else max(1, int(chunk_size))
+        eff_max_chars = self.default_batch_chars if max_chars is None else max(500, int(max_chars))
+        chunks, separator_items = self._build_smart_chunks(
+            paragraphs, chunk_size=eff_chunk_size, max_chars=eff_max_chars
+        )
         completed_count = 0
         for idx, res in separator_items:
             final_results[idx] = res
@@ -1064,11 +1107,23 @@ def create_translator(config: Optional[Config] = None, *, services=None) -> Gemi
                         else get_glossary(cfg.glossary.path))
         except Exception as exc:
             log.warning(f"Sözlük yüklenemedi, sözlüksüz devam ediliyor: {exc}")
+    user_prefs = {}
+    try:
+        if services is not None and hasattr(services, "load_user_settings"):
+            user_prefs = services.load_user_settings() or {}
+        else:
+            from .config import load_user_settings
+            user_prefs = load_user_settings() or {}
+    except Exception:
+        user_prefs = {}
     options = {'log': log, 'post': services.post_json, 'cancel_event': services.cancel_event} if services is not None else {}
     return GeminiTranslator(
         api_manager=api_manager,
         rate_limiter=rate_limiter,
         glossary=glossary,
         smart_api_manager=smart_api_manager,
+        thinking_level=str(user_prefs.get("translation_thinking_level") or GeminiTranslator.DEFAULT_THINKING_LEVEL),
+        default_chunk_size=int(user_prefs.get("translation_chunk_size") or GeminiTranslator.DEFAULT_CHUNK_SIZE),
+        default_batch_chars=int(user_prefs.get("translation_batch_chars") or GeminiTranslator.DEFAULT_BATCH_CHARS),
         **options,
     )
