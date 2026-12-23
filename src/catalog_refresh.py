@@ -80,6 +80,14 @@ async def fetch_latest_catalogs(config, cancel_event=None, *, services=None):
                 async with SyosetuScraper(**options) as scraper:
                     all_chapters = await scraper.get_chapter_list()
                     arc = max((ch.arc_number for ch in all_chapters), default=0)
+                    # Also persist any intermediate newly-released Arcs (e.g. Arc 11 when both
+                    # Arc 11 and Arc 12 appeared between checks) so TOC/Arc pickers never skip them.
+                    known_arcs = set(manager.get_available_arcs(source='syosetu'))
+                    prev_max_arc = max(known_arcs, default=0)
+                    for new_arc in sorted({ch.arc_number for ch in all_chapters if prev_max_arc < ch.arc_number < arc}):
+                        inter_chapters = [ch for ch in all_chapters if ch.arc_number == new_arc]
+                        if inter_chapters:
+                            await manager.merge_catalog(source, new_arc, inter_chapters, cancel_event=cancel_event)
                     chapters = [ch for ch in all_chapters if ch.arc_number == arc]
             if arc < 1 or not chapters:
                 raise ValueError('Kaynağın son yayın fihristi boş.')

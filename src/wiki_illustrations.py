@@ -293,6 +293,7 @@ class WikiIllustrationClient:
             else max(v for vols in DEFAULT_ARC_VOLUMES.values() for v in vols)
         )
         discovered_arcs = set(baseline_arcs)
+        self._last_discovered_volumes: Dict[int, List[int]] = {}
         try:
             payload = self._query({
                 "action": "query",
@@ -318,6 +319,7 @@ class WikiIllustrationClient:
                 vols = self.discover_arc_volumes(arc_num, prev_arc_max=max_known_vol)
                 if vols:
                     discovered_arcs.add(arc_num)
+                    self._last_discovered_volumes[arc_num] = list(vols)
                     max_known_vol = max(max_known_vol, max(vols))
         except Exception:
             pass
@@ -379,19 +381,31 @@ class WikiIllustrationClient:
             if isinstance(cat_pages, dict):
                 cat_pages = list(cat_pages.values())
             belongs_to_higher: set[str] = set()
+            min_higher_arc_vol: Optional[int] = None
             for page in cat_pages:
                 if not isinstance(page, dict):
                     continue
                 p_title = str(page.get("title") or "").strip()
+                m_pvol = _VOLUME_LINK_RE.match(p_title)
+                p_vol = int(m_pvol.group(1)) if m_pvol else None
                 for cat in (page.get("categories") or []):
                     c_title = str(cat.get("title") or "").strip() if isinstance(cat, dict) else str(cat)
                     m_arc = _ARC_CATEGORY_RE.match(c_title)
                     if m_arc and int(m_arc.group(1)) > arc_num:
                         belongs_to_higher.add(p_title)
+                        if p_vol is not None:
+                            min_higher_arc_vol = (
+                                p_vol if min_higher_arc_vol is None else min(min_higher_arc_vol, p_vol)
+                            )
                         break
             for vol, title in candidates:
-                if title not in belongs_to_higher:
-                    found.add(vol)
+                if title in belongs_to_higher:
+                    continue
+                # If a higher Arc already starts at min_higher_arc_vol (e.g. Arc 11 starts at Vol 49),
+                # unassigned volumes >= that volume (e.g. Vol 50) belong to the higher Arc, not arc_num.
+                if min_higher_arc_vol is not None and vol >= min_higher_arc_vol:
+                    continue
+                found.add(vol)
         except Exception:
             pass
         return found
@@ -423,8 +437,9 @@ class WikiIllustrationClient:
         # Also inspect Category:Arc_{N} (e.g. Volume 47 appears here before Arc_10 prose links update)
         discovered |= self._discover_volume_numbers_from_category(arc_num)
 
-        # For the ongoing latest Arc, check allpages for newer volumes not yet in a higher Arc category
-        if (arc_num + 1) not in DEFAULT_ARC_VOLUMES and baseline:
+        # For the ongoing latest Arc (baseline or newly discovered), check allpages for newer
+        # volumes not yet in a higher Arc category.
+        if (arc_num + 1) not in DEFAULT_ARC_VOLUMES and (baseline or discovered):
             max_known_vol = max(baseline | discovered)
             discovered |= self._discover_future_unassigned_volumes(arc_num, max_known_vol)
 
@@ -793,8 +808,15 @@ class IllustrationRepository:
         discovered_arcs: Optional[List[int]] = None
         if hasattr(self.client, "discover_available_arcs"):
             try:
-                global_max = self._highest_known_volume_before(10**9)
-                max_vol_now = max([global_max] + list(volumes)) if volumes else global_max
+                baseline_max_arc = max(DEFAULT_ARC_VOLUMES)
+                # Exclude stale cached volumes of arc_num itself when refreshing the latest baseline Arc
+                # so a previously misassigned volume (e.g. Vol 50) cannot shadow a real Arc 11 (Vol 49).
+                if arc_num == baseline_max_arc and volumes:
+                    prior_max = self._highest_known_volume_before(baseline_max_arc)
+                    max_vol_now = max([prior_max] + list(volumes))
+                else:
+                    baseline_vol_max = self._highest_known_volume_before(baseline_max_arc + 1)
+                    max_vol_now = max([baseline_vol_max] + list(volumes)) if (arc_num < baseline_max_arc and volumes) else baseline_vol_max
                 discovered_arcs = self.client.discover_available_arcs(
                     known_max_volume=max_vol_now if max_vol_now > 0 else None
                 )
@@ -936,6 +958,15 @@ class IllustrationRepository:
                 "fetched_at": prev_fetched_at if partial_failure else now,
             }
             if discovered_arcs:
+                discovered_vols_map = getattr(self.client, "_last_discovered_volumes", None) or {}
+                for future_arc, future_vols in discovered_vols_map.items():
+                    if future_arc > baseline_max and future_vols:
+                        existing = data["arcs"].get(str(future_arc))
+                        if not isinstance(existing, dict) or not existing.get("volumes"):
+                            data["arcs"][str(future_arc)] = {
+                                "volumes": list(future_vols),
+                                "fetched_at": 0.0,
+                            }
                 valid_arcs = set(DEFAULT_ARC_VOLUMES)
                 for a in set(discovered_arcs) | {arc_num}:
                     if a <= baseline_max:

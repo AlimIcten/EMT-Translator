@@ -1418,17 +1418,6 @@ class EMTViewModel(
         }
     }
 
-    fun setRpm(newRpm: Int) {
-        val clamped = newRpm.coerceIn(1, 60)
-        settings = settings.copy(rpm = clamped)
-        viewModelScope.launch {
-            val res = bridge.saveSetting("rpm", clamped.toString())
-            if (!res.optBoolean("ok", false)) {
-                emitToast(res.optString("error", "RPM kaydedilemedi"))
-            }
-        }
-    }
-
     fun setUpdateIntervalHours(hours: Int, onScheduled: (Int) -> Unit = {}) {
         val label = settings.intervalOptions.firstOrNull { it.hours == hours }?.label
             ?: if (hours == 0) "Kapalı" else "$hours saatte bir"

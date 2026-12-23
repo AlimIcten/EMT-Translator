@@ -330,51 +330,6 @@ fun SettingsScreen(
 
             ThinDivider(Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
 
-            // RPM Stepper
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("İstek Hızı (RPM)", color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text("Zeki/Flash modeller anahtar başına otomatik 5 RPM, Lite modeller 15 RPM ile korunur.", color = c.textSub, fontSize = 11.sp, lineHeight = 15.sp)
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(c.surface)
-                        .border(1.dp, c.divider, RoundedCornerShape(16.dp)),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "−",
-                        color = c.text,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        modifier = Modifier.clickable { vm.setRpm(st.rpm - 1) }.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        text = "${st.rpm}",
-                        color = c.accent,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(horizontal = 6.dp),
-                    )
-                    Text(
-                        text = "+",
-                        color = c.text,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        modifier = Modifier.clickable { vm.setRpm(st.rpm + 1) }.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
-            }
-
-            ThinDivider(Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-
             // SECTION: MODEL ÖNCELİK SIRASI (BUG #6 FIXED: Add + Delete + Reorder + Reset!)
             Row(
                 modifier = Modifier
