@@ -240,48 +240,64 @@ class APIBudget:
             return {field: sum(e[field] for e in entries)
                     for field in ("requests", "tokens", "unknown", "failed")}
 
+    def _format_key_usage_summary(self, data, now, today, key, models=()):
+        key_id, _ = self.identifiers(key, "")
+        entry = data["keys"].get(key_id)
+        if entry is None:
+            return {
+                "daily_requests": 0,
+                "daily_tokens": 0,
+                "total_requests": 0,
+                "total_tokens": 0,
+                "failed_requests": 0,
+                "unknown_requests": 0,
+                "is_disabled": False,
+                "cooldown_seconds": 0,
+                "blocked_models_count": 0,
+                "requests": 0,
+                "tokens": 0,
+            }
+        same_day = entry["day"] == today
+        daily_requests = int(entry["daily"]) if same_day else 0
+        daily_tokens = int(entry.get("daily_tokens", 0)) if same_day else 0
+        total_requests = int(entry["requests"])
+        total_tokens = int(entry["tokens"])
+        blocked_models = 0
+        for model in (models or ()):
+            _, pair_id = self.identifiers(key, model)
+            pair_entry = data["pairs"].get(pair_id)
+            if pair_entry and (pair_entry["disabled"] or pair_entry["until"] > now):
+                blocked_models += 1
+        return {
+            "daily_requests": daily_requests,
+            "daily_tokens": daily_tokens,
+            "total_requests": total_requests,
+            "total_tokens": total_tokens,
+            "failed_requests": int(entry["failed"]),
+            "unknown_requests": int(entry["unknown"]),
+            "is_disabled": bool(entry["disabled"]),
+            "cooldown_seconds": max(0, int(math.ceil(entry["until"] - now))),
+            "blocked_models_count": blocked_models,
+            "requests": daily_requests,
+            "tokens": total_tokens,
+        }
+
+    def keys_usage_summaries(self, keys, models=()):
+        """Return per-key usage summaries for all ``keys`` in a single locked read."""
+        unique_keys = list(dict.fromkeys(str(k) for k in (keys or ()) if k))
+        if not unique_keys:
+            return {}
+        with self._transaction(write=False) as data:
+            now = self.clock()
+            today = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+            return {
+                key: self._format_key_usage_summary(data, now, today, key, models)
+                for key in unique_keys
+            }
+
     def key_usage_summary(self, key, models=()):
         """Return both daily and all-time usage counters plus block/cooldown status for one key."""
         with self._transaction(write=False) as data:
             now = self.clock()
             today = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
-            key_id, _ = self.identifiers(key, "")
-            entry = data["keys"].get(key_id)
-            if entry is None:
-                return {
-                    "daily_requests": 0,
-                    "daily_tokens": 0,
-                    "total_requests": 0,
-                    "total_tokens": 0,
-                    "failed_requests": 0,
-                    "unknown_requests": 0,
-                    "is_disabled": False,
-                    "cooldown_seconds": 0,
-                    "blocked_models_count": 0,
-                    "requests": 0,
-                    "tokens": 0,
-                }
-            same_day = entry["day"] == today
-            daily_requests = int(entry["daily"]) if same_day else 0
-            daily_tokens = int(entry.get("daily_tokens", 0)) if same_day else 0
-            total_requests = int(entry["requests"])
-            total_tokens = int(entry["tokens"])
-            blocked_models = 0
-            for model in (models or ()):
-                _, pair_id = self.identifiers(key, model)
-                pair_entry = data["pairs"].get(pair_id)
-                if pair_entry and (pair_entry["disabled"] or pair_entry["until"] > now):
-                    blocked_models += 1
-            return {
-                "daily_requests": daily_requests,
-                "daily_tokens": daily_tokens,
-                "total_requests": total_requests,
-                "total_tokens": total_tokens,
-                "failed_requests": int(entry["failed"]),
-                "unknown_requests": int(entry["unknown"]),
-                "is_disabled": bool(entry["disabled"]),
-                "cooldown_seconds": max(0, int(math.ceil(entry["until"] - now))),
-                "blocked_models_count": blocked_models,
-                "requests": daily_requests,
-                "tokens": total_tokens,
-            }
+            return self._format_key_usage_summary(data, now, today, key, models)

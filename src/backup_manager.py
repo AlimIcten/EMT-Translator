@@ -162,8 +162,11 @@ def _read_zip_member_limited(
 
 def _validate_restored_json(name: str, parsed: Any) -> None:
     """Validate schema of critical restored JSON files so a corrupt backup cannot brick startup."""
+    from .checkpoint import TranslationState
     from .config_schema import model_list, normalize_settings
+    from .glossary_sync import _validate_state as validate_glossary_sync
     from .read_status import _validate_state as validate_read_status
+    from .resume import _validate as validate_resume_cursor
 
     if name == "user_settings.json":
         normalize_settings(parsed)
@@ -171,9 +174,17 @@ def _validate_restored_json(name: str, parsed: Any) -> None:
         model_list(parsed, "user_models")
     elif name == "read_status.json":
         validate_read_status(parsed)
+    elif name == "resume_cursor.json":
+        validate_resume_cursor(parsed)
+    elif name == "glossary_sync_state.json":
+        validate_glossary_sync(parsed)
     elif name.startswith("checkpoints/"):
         if not isinstance(parsed, dict) or not isinstance(parsed.get("chapter_id"), str) or not parsed["chapter_id"].strip():
             raise ValueError(f"Geçersiz checkpoint şeması: {name}")
+        try:
+            TranslationState.from_dict(parsed)
+        except Exception as exc:
+            raise ValueError(f"Geçersiz checkpoint içeriği ({name}): {exc}") from exc
     elif not isinstance(parsed, dict):
         raise ValueError(f"Beklenmeyen JSON yapısı (sözlük olmalı): {name}")
 
@@ -249,35 +260,38 @@ def restore_backup_zip(data_root: Path, zip_path: Path) -> Dict[str, Any]:
             raise ValueError(f"Yedek eksik dosya içeriyor: {missing[0]}")
 
     root.mkdir(parents=True, exist_ok=True)
-    for rel, raw in staged_payloads.items():
-        dst = (root / rel).resolve()
-        if not str(dst).startswith(str(root.resolve()) + os.sep):
-            raise ValueError(f"Hedef yol güvenlik kontrolünden geçemedi: {rel}")
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent))
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(raw)
-                handle.flush()
-                try:
-                    os.fsync(handle.fileno())
-                except OSError:
-                    pass
-            os.replace(tmp_name, dst)
-        finally:
-            if os.path.exists(tmp_name):
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
+    from .settings_coordinator import configuration_guard
 
-    # Invalidate cached checkpoint metadata index so restored checkpoints are indexed cleanly.
-    idx_file = root / "checkpoints" / "_metadata_index.json"
-    if idx_file.is_file():
-        try:
-            idx_file.unlink()
-        except OSError:
-            pass
+    with configuration_guard(root):
+        for rel, raw in staged_payloads.items():
+            dst = (root / rel).resolve()
+            if not str(dst).startswith(str(root.resolve()) + os.sep):
+                raise ValueError(f"Hedef yol güvenlik kontrolünden geçemedi: {rel}")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent))
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(raw)
+                    handle.flush()
+                    try:
+                        os.fsync(handle.fileno())
+                    except OSError:
+                        pass
+                os.replace(tmp_name, dst)
+            finally:
+                if os.path.exists(tmp_name):
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+
+        # Invalidate cached checkpoint metadata index so restored checkpoints are indexed cleanly.
+        idx_file = root / "checkpoints" / "_metadata_index.json"
+        if idx_file.is_file():
+            try:
+                idx_file.unlink()
+            except OSError:
+                pass
 
     return {
         "restored_files": len(staged_payloads),

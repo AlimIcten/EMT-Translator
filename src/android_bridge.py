@@ -89,13 +89,20 @@ def _format_file_size(size_bytes: int) -> str:
     return f"{size} B"
 
 
+_MAX_EPUB_OPF_BYTES = 1024 * 1024
+
+
 def _read_epub_title(path: Path) -> str:
     try:
         with zipfile.ZipFile(path, "r") as zf:
             opf_name = next((n for n in zf.namelist() if n.endswith(".opf")), None)
             if not opf_name:
                 return ""
-            root = ET.fromstring(zf.read(opf_name))
+            with zf.open(opf_name, "r") as opf_stream:
+                raw = opf_stream.read(_MAX_EPUB_OPF_BYTES + 1)
+            if len(raw) > _MAX_EPUB_OPF_BYTES:
+                return ""
+            root = ET.fromstring(raw)
             for elem in root.iter():
                 if elem.tag.endswith("}title") or elem.tag == "title":
                     txt = (elem.text or "").strip()
@@ -638,13 +645,14 @@ class EMTBridge:
             items = []
             done_count = 0
             untranslated_titles = 0
+            read_ids, _ = read_store.snapshot()
             for e in entries:
                 key = str(e.chapter_key)
                 summ = done_keys.get(key)
                 is_done = bool(summ and summ.is_complete)
                 pct = int(round(summ.progress_percent)) if summ else 0
                 status = "completed" if is_done else ("partial" if summ else "pending")
-                is_read = bool(read_store.is_read(summ.chapter_id)) if summ else False
+                is_read = bool(summ and summ.chapter_id in read_ids)
                 if is_done:
                     done_count += 1
                 orig_title = str(getattr(e, "original_title", "") or "")
@@ -745,9 +753,10 @@ class EMTBridge:
             incomplete_count = 0
             completed_by_source_arc: Dict[str, Dict[int, int]] = {"syosetu": {}, "wct": {}}
 
+            read_ids, positions = read_store.snapshot()
             for s in summaries:
-                is_read = bool(read_store.is_read(s.chapter_id))
-                pos = read_store.get_position(s.chapter_id)
+                is_read = s.chapter_id in read_ids
+                pos = positions.get(s.chapter_id)
                 read_pct = int(round(float(pos.get("progress", 0.0)) * 100)) if isinstance(pos, dict) else 0
                 if s.is_complete:
                     completed_count += 1
@@ -1486,10 +1495,14 @@ class EMTBridge:
                 entries = []
                 secret_err = str(exc)
             models = self._current_models(cfg)
+            usage_by_key = self.session.get_api_keys_usage_summaries(
+                [str(entry.key) for entry in entries],
+                models,
+            )
             masked_keys = []
             for idx, entry in enumerate(entries, start=1):
                 k = str(entry.key)
-                usage = self.session.get_api_key_usage_summary(k, models) or {}
+                usage = usage_by_key.get(k) or {}
                 limit = int(getattr(entry, "daily_limit", 2000) or 2000)
                 daily_reqs = int(usage.get("daily_requests", usage.get("requests", 0)) or 0)
                 daily_toks = int(usage.get("daily_tokens", 0) or 0)
@@ -1993,13 +2006,18 @@ class EMTBridge:
             with self._lock:
                 if self._is_running:
                     return _json_err("Aktif çeviri sürerken yedek geri yüklenemez.", code="busy")
-            info = restore_backup_zip(self._root, Path(str(zip_path or "")))
-            # Refresh in-memory glossary/TOC/config caches after restore
+                if not self.session.translation_lock.acquire(blocking=False):
+                    return _json_err("Aktif çeviri sürerken yedek geri yüklenemez.", code="busy")
             try:
-                self.session.get_config(reload=True)
-            except Exception:
-                pass
-            return _json_ok(**info)
+                info = restore_backup_zip(self._root, Path(str(zip_path or "")))
+                # Refresh in-memory glossary/TOC/config caches after restore
+                try:
+                    self.session.get_config(reload=True)
+                except Exception:
+                    pass
+                return _json_ok(**info)
+            finally:
+                self.session.translation_lock.release()
         except Exception as exc:
             return _json_err(str(exc))
 

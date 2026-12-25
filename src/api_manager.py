@@ -398,20 +398,26 @@ class APIKeyManager:
                 self._update_active_configs()
                 raise APIPairUnavailableError()
             # Aynı modelde başka bir anahtar hemen hazırsa beklemeden ona geç.
+            # Yalnızca BU çiftin kendi pair_rpm kotası dolduysa kardeş anahtara geç;
+            # bekleme global RPM/gecikmeden kaynaklanıyorsa burada uyuyup bekle.
             if self.rotate_keys and len(self.slots) > 1 and pair_rpm is not None:
-                self._update_active_configs()
-                with self._usage_lock:
-                    siblings = [
-                        c for c in self._active_configs
-                        if c.model_name == config.model_name and c.key != config.key
-                    ]
-                if siblings:
-                    sib_waits = self.budget.pair_rpm_waits([
-                        (c.key, c.model_name, default_model_rpm(c.model_name))
-                        for c in siblings
-                    ])
-                    if any(w <= 0.0 for w in sib_waits):
-                        raise APIPairUnavailableError()
+                self_pair_wait = self.budget.pair_rpm_waits([
+                    (config.key, config.model_name, pair_rpm)
+                ])[0]
+                if self_pair_wait > 0.0:
+                    self._update_active_configs()
+                    with self._usage_lock:
+                        siblings = [
+                            c for c in self._active_configs
+                            if c.model_name == config.model_name and c.key != config.key
+                        ]
+                    if siblings:
+                        sib_waits = self.budget.pair_rpm_waits([
+                            (c.key, c.model_name, default_model_rpm(c.model_name))
+                            for c in siblings
+                        ])
+                        if any(w <= 0.0 for w in sib_waits):
+                            raise APIPairUnavailableError()
             await interruptible_sleep(min(wait, 0.5), cancel_event)
 
     def confirm_usage(self, config: Optional[ModelConfig] = None, *, reserved=False):

@@ -6,9 +6,10 @@ import json
 import re
 import threading
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .exceptions import (
+    AllKeysExhaustedError,
     APIBudgetError,
     APIHTTPError,
     APIPairUnavailableError,
@@ -118,7 +119,7 @@ def _parse_audit_response(raw_text: str, *, strict: bool = False) -> List[Dict[s
 def _find_related_base_terms(
     key: str,
     tr: str,
-    base_items: Sequence[Tuple[str, str]],
+    base_items: Sequence[Tuple[str, ...]],
     limit: int = 3,
 ) -> List[str]:
     low_k = _normalize_apostrophe(key).lower()
@@ -126,9 +127,13 @@ def _find_related_base_terms(
     tokens = [t for t in re.split(r"[\s・\-']+", low_k) if len(t) >= 3]
     tr_tokens = [t for t in re.split(r"[\s\-']+", low_tr) if len(t) >= 4]
     related: List[str] = []
-    for bk, bv in base_items:
-        lbk = _normalize_apostrophe(bk).lower()
-        lbv = bv.lower()
+    for item in base_items:
+        if len(item) >= 4:
+            bk, bv, lbk, lbv = item[0], item[1], item[2], item[3]
+        else:
+            bk, bv = item[0], item[1]
+            lbk = _normalize_apostrophe(bk).lower()
+            lbv = bv.lower()
         if lbk == low_k:
             continue
         if (
@@ -148,11 +153,11 @@ def _run_deterministic_audit(
 ) -> Tuple[List[AuditItem], List[Dict[str, Any]]]:
     base_norm_lower: Dict[str, Tuple[str, str]] = {}
     base_katakana_by_tr: Dict[str, List[str]] = {}
-    base_items: List[Tuple[str, str]] = []
+    base_items: List[Tuple[str, str, str, str]] = []
     for base_k, (base_tr, _cat) in getattr(glossary, "_base_jp_to_tr", {}).items():
         nk = _normalize_apostrophe(base_k).lower()
         base_norm_lower[nk] = (base_k, base_tr)
-        base_items.append((base_k, base_tr))
+        base_items.append((base_k, base_tr, nk, base_tr.lower()))
         if _PURE_KATAKANA_RE.fullmatch(base_k):
             base_katakana_by_tr.setdefault(_tr_lower(base_tr), []).append(base_k)
 
@@ -264,17 +269,31 @@ async def _call_gemini_audit_batch(
 
     max_attempts = max(3, len(getattr(api_mgr, "model_configs", []) or []) * 2)
     last_exc: Optional[Exception] = None
+    failed_models: Set[str] = set()
     for attempt in range(max_attempts):
         if cancel_event and cancel_event.is_set():
             raise TranslationCancelledError()
         key_cfg = None
         if hasattr(api_mgr, "get_next_async"):
-            key_cfg = await api_mgr.get_next_async(
-                is_fallback=(attempt > 0),
-                cancel_event=cancel_event,
-            )
+            try:
+                key_cfg = await api_mgr.get_next_async(
+                    is_fallback=(attempt > 0),
+                    cancel_event=cancel_event,
+                    exclude_models=failed_models or None,
+                )
+            except TypeError:
+                key_cfg = await api_mgr.get_next_async(
+                    is_fallback=(attempt > 0),
+                    cancel_event=cancel_event,
+                )
         elif hasattr(api_mgr, "get_next"):
-            key_cfg = api_mgr.get_next(is_fallback=(attempt > 0))
+            try:
+                key_cfg = api_mgr.get_next(
+                    is_fallback=(attempt > 0),
+                    exclude_models=failed_models or None,
+                )
+            except TypeError:
+                key_cfg = api_mgr.get_next(is_fallback=(attempt > 0))
         else:
             configs = getattr(api_mgr, "model_configs", []) or []
             key_cfg = configs[0] if configs else None
@@ -289,11 +308,10 @@ async def _call_gemini_audit_batch(
                 fallback_payload=fallback_payload,
             )
             return _parse_audit_response(extract_text(raw), strict=True)
-        except TranslationCancelledError:
+        except (TranslationCancelledError, APIBudgetError, AllKeysExhaustedError):
             raise
         except (
             RateLimitError,
-            APIBudgetError,
             APIHTTPError,
             APITransportError,
             EmptyResponseError,
@@ -301,11 +319,9 @@ async def _call_gemini_audit_batch(
             ValueError,
         ) as exc:
             last_exc = exc
-            if hasattr(api_mgr, "rotate_key"):
-                try:
-                    api_mgr.rotate_key()
-                except Exception:
-                    pass
+            model_name = getattr(key_cfg, "model_name", "")
+            if model_name and isinstance(exc, (EmptyResponseError, ValueError, APIHTTPError, APITransportError)):
+                failed_models.add(model_name)
             if attempt + 1 < max_attempts and hasattr(client, "pause_before_retry"):
                 await client.pause_before_retry(attempt, cancel_event=cancel_event)
         except Exception as exc:

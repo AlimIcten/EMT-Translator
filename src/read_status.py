@@ -3,7 +3,7 @@
 import math
 import time
 from pathlib import Path
-from typing import Dict, Optional, Set
+from typing import Dict, Optional, Set, Tuple
 
 from .state_file import StateFile
 
@@ -35,6 +35,34 @@ class ReadStatusStore:
         self.path = Path(directory) / "read_status.json"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._state = StateFile(self.path, _default_state, _validate_state)
+
+    def snapshot(self) -> Tuple[Set[str], Dict[str, Dict[str, object]]]:
+        """Return ``(read_ids, positions)`` in a single locked file read."""
+        try:
+            data = self._state.read()
+        except Exception:
+            return set(), {}
+        read_ids = {str(x).strip() for x in (data.get("read_ids") or ()) if str(x).strip()}
+        raw_positions = data.get("positions")
+        positions: Dict[str, Dict[str, object]] = {}
+        if isinstance(raw_positions, dict):
+            for cid, entry in raw_positions.items():
+                key = str(cid or "").strip()
+                if not key or not isinstance(entry, dict):
+                    continue
+                try:
+                    block_idx = max(0, int(entry.get("block_index") or 0))
+                    raw_prog = float(entry.get("progress") or 0.0)
+                    progress = max(0.0, min(1.0, raw_prog)) if math.isfinite(raw_prog) else 0.0
+                    updated_at = int(entry.get("updated_at") or 0)
+                except (TypeError, ValueError):
+                    continue
+                positions[key] = {
+                    "block_index": block_idx,
+                    "progress": progress,
+                    "updated_at": updated_at,
+                }
+        return read_ids, positions
 
     def get_read_ids(self) -> Set[str]:
         try:

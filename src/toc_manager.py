@@ -349,15 +349,20 @@ class TOCManager:
         for ch in ch_infos:
             k = ch.chapter_key or str(ch.index)
             prev = existing_arc_map.get(k, {})
-            prev_tr = prev.get("tr", "")
-            if prev.get("orig") != ch.title:
+            prev_tr = prev.get("tr", "") if isinstance(prev, dict) else ""
+            prev_model = str(prev.get("title_model") or "").strip() if isinstance(prev, dict) else ""
+            if (prev.get("orig") if isinstance(prev, dict) else None) != ch.title:
                 prev_tr = ""
-            existing_arc_map[k] = {
+                prev_model = ""
+            entry = {
                 "orig": ch.title,
                 "tr": prev_tr,
                 "url": ch.url,
                 "date": ch.update_date,
             }
+            if prev_tr and prev_model:
+                entry["title_model"] = prev_model
+            existing_arc_map[k] = entry
 
         candidate.setdefault('catalogs', {}).setdefault(src_key, {})[arc_str] = {
             'complete': True, 'keys': sorted(keys, key=chapter_sort_key),

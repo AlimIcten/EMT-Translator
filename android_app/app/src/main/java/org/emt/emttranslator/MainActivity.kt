@@ -120,13 +120,32 @@ class MainActivity : ComponentActivity() {
         if (uri != null) {
             lifecycleScope.launch(Dispatchers.IO) {
                 try {
-                    val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                    val maxBytes = 8L * 1024L * 1024L
+                    val raw = contentResolver.openInputStream(uri)?.use { inp ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(65536)
+                        var total = 0L
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxBytes) {
+                                throw IllegalArgumentException("Sözlük dosyası 8 MB sınırını aşıyor.")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    } ?: ""
                     withContext(Dispatchers.Main) {
                         if (raw.isNotBlank()) {
                             viewModel.importGlossaryJson(raw)
                         } else {
                             viewModel.showMessage("Seçilen dosya boş.")
                         }
+                    }
+                } catch (e: IllegalArgumentException) {
+                    withContext(Dispatchers.Main) {
+                        viewModel.showMessage(e.message ?: "Sözlük dosyası çok büyük.")
                     }
                 } catch (_: Exception) {
                     withContext(Dispatchers.Main) {

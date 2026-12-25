@@ -29,7 +29,16 @@ from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 from .api_manager import APIKeyManager
 from .chapter_identity import chapter_sort_key
 from .character_voices import USER_VOICES_FILENAME, reload_character_voices
-from .exceptions import APIBudgetError, APIHTTPError, RateLimitError, TranslationCancelledError
+from .exceptions import (
+    AllKeysExhaustedError,
+    APIBudgetError,
+    APIHTTPError,
+    APIPairUnavailableError,
+    APITransportError,
+    EmptyResponseError,
+    RateLimitError,
+    TranslationCancelledError,
+)
 from .gemini_client import GeminiClient, extract_text
 from .glossary import AUTO_STOPWORDS_EN, AUTO_STOPWORDS_JP, is_valid_glossary_term
 from .logger import get_logger
@@ -1259,17 +1268,31 @@ class GlossarySyncManager:
     ) -> Dict[str, object]:
         max_attempts = max(3, len(getattr(api_mgr, "model_configs", []) or []) * 2)
         last_exc: Optional[Exception] = None
+        failed_models: Set[str] = set()
         for attempt in range(max_attempts):
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError()
             key_cfg = None
             if hasattr(api_mgr, "get_next_async"):
-                key_cfg = await api_mgr.get_next_async(
-                    is_fallback=(attempt > 0),
-                    cancel_event=cancel_event,
-                )
+                try:
+                    key_cfg = await api_mgr.get_next_async(
+                        is_fallback=(attempt > 0),
+                        cancel_event=cancel_event,
+                        exclude_models=failed_models or None,
+                    )
+                except TypeError:
+                    key_cfg = await api_mgr.get_next_async(
+                        is_fallback=(attempt > 0),
+                        cancel_event=cancel_event,
+                    )
             elif hasattr(api_mgr, "get_next"):
-                key_cfg = api_mgr.get_next(is_fallback=(attempt > 0))
+                try:
+                    key_cfg = api_mgr.get_next(
+                        is_fallback=(attempt > 0),
+                        exclude_models=failed_models or None,
+                    )
+                except TypeError:
+                    key_cfg = api_mgr.get_next(is_fallback=(attempt > 0))
             else:
                 configs = getattr(api_mgr, "model_configs", []) or []
                 key_cfg = configs[0] if configs else None
@@ -1283,15 +1306,20 @@ class GlossarySyncManager:
                     timeout=90.0,
                     fallback_payload=fallback_payload,
                 )
-            except TranslationCancelledError:
+            except (TranslationCancelledError, APIBudgetError, AllKeysExhaustedError):
                 raise
-            except (RateLimitError, APIBudgetError, APIHTTPError) as exc:
+            except (
+                RateLimitError,
+                APIHTTPError,
+                APITransportError,
+                EmptyResponseError,
+                APIPairUnavailableError,
+                ValueError,
+            ) as exc:
                 last_exc = exc
-                if hasattr(api_mgr, "rotate_key"):
-                    try:
-                        api_mgr.rotate_key()
-                    except Exception:
-                        pass
+                model_name = getattr(key_cfg, "model_name", "")
+                if model_name and isinstance(exc, (EmptyResponseError, ValueError, APIHTTPError, APITransportError)):
+                    failed_models.add(model_name)
                 if attempt + 1 < max_attempts and hasattr(client, "pause_before_retry"):
                     await client.pause_before_retry(attempt, cancel_event=cancel_event)
             except Exception as exc:

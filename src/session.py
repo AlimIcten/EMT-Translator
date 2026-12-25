@@ -152,27 +152,49 @@ class AppSession:
                 self._glossary_sync = GlossarySyncManager(self)
             return self._glossary_sync
 
-    def get_api_key_usage_summary(self, api_key: str, models=()) -> dict:
-        """Kalıcı APIBudget kaydından anahtar bazlı günlük ve toplam kullanım özetini (0 ağ çağrısı) okur."""
+    def get_api_keys_usage_summaries(self, api_keys, models=()) -> dict:
+        """Tüm anahtarların günlük ve toplam kullanım özetini tek dosya okumasında döner."""
         self._check_open()
+        empty = {
+            "daily_requests": 0,
+            "daily_tokens": 0,
+            "total_requests": 0,
+            "total_tokens": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "is_disabled": False,
+            "cooldown_seconds": 0,
+            "blocked_models_count": 0,
+            "requests": 0,
+            "tokens": 0,
+        }
+        keys = [str(k) for k in (api_keys or ()) if k]
+        if not keys:
+            return {}
         try:
             from .api_budget import APIBudget
             budget = APIBudget(self.paths[1])
-            return budget.key_usage_summary(api_key, models)
+            return budget.keys_usage_summaries(keys, models)
         except Exception:
-            return {
-                "daily_requests": 0,
-                "daily_tokens": 0,
-                "total_requests": 0,
-                "total_tokens": 0,
-                "failed_requests": 0,
-                "unknown_requests": 0,
-                "is_disabled": False,
-                "cooldown_seconds": 0,
-                "blocked_models_count": 0,
-                "requests": 0,
-                "tokens": 0,
-            }
+            return {k: dict(empty) for k in keys}
+
+    def get_api_key_usage_summary(self, api_key: str, models=()) -> dict:
+        """Kalıcı APIBudget kaydından anahtar bazlı günlük ve toplam kullanım özetini (0 ağ çağrısı) okur."""
+        self._check_open()
+        summaries = self.get_api_keys_usage_summaries([api_key], models)
+        return summaries.get(str(api_key), {
+            "daily_requests": 0,
+            "daily_tokens": 0,
+            "total_requests": 0,
+            "total_tokens": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "is_disabled": False,
+            "cooldown_seconds": 0,
+            "blocked_models_count": 0,
+            "requests": 0,
+            "tokens": 0,
+        })
 
     def get_model_discovery_manager(self):
         from .model_discovery import ModelDiscoveryManager
