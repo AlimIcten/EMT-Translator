@@ -7,6 +7,7 @@ yapılmasını önler; mevcut açık TLS soketlerini yeniden kullanarak gecikmey
 import http.client
 import json
 import select
+import ssl
 import threading
 import time
 import urllib.parse
@@ -19,6 +20,30 @@ _CONN_POOL: Dict[Tuple[str, int], List[http.client.HTTPSConnection]] = {}
 _CONN_RELEASED_AT: Dict[int, float] = {}
 _MAX_CONNS_PER_HOST = 4
 _MAX_IDLE_SECONDS = 30.0
+
+
+def _drain_tls_post_handshake(sock: ssl.SSLSocket) -> bool:
+    """Handle non-application TLS 1.3 records (e.g. NewSessionTicket) on an idle socket.
+
+    Returns True only when the socket stays alive with no unread application data.
+    """
+    prev_timeout = sock.gettimeout()
+    try:
+        sock.settimeout(0.0)
+        chunk = sock.recv(1)
+        # Empty chunk means clean EOF (server closed); non-empty means unexpected app data.
+        return False if chunk == b"" or chunk else False
+    except (ssl.SSLWantReadError, BlockingIOError):
+        # OpenSSL processed post-handshake control records (such as NewSessionTicket)
+        # and no application data is pending — the socket is clean and reusable.
+        return True
+    except (ssl.SSLError, OSError):
+        return False
+    finally:
+        try:
+            sock.settimeout(prev_timeout)
+        except OSError:
+            pass
 
 
 def _is_idle_socket_usable(conn: http.client.HTTPSConnection) -> bool:
@@ -34,9 +59,23 @@ def _is_idle_socket_usable(conn: http.client.HTTPSConnection) -> bool:
         if hasattr(select, "poll"):
             poller = select.poll()
             poller.register(fileno, select.POLLIN | select.POLLERR | select.POLLHUP)
-            return not poller.poll(0)
+            events = poller.poll(0)
+            if not events:
+                return True
+            mask = events[0][1]
+            if mask & (select.POLLERR | select.POLLHUP):
+                return False
+            if (mask & select.POLLIN) and isinstance(sock, ssl.SSLSocket):
+                return _drain_tls_post_handshake(sock)
+            return False
         readable, _, errored = select.select([sock], [], [sock], 0.0)
-        return not readable and not errored
+        if errored:
+            return False
+        if readable:
+            if isinstance(sock, ssl.SSLSocket):
+                return _drain_tls_post_handshake(sock)
+            return False
+        return True
     except (OSError, ValueError, TypeError):
         return False
 
@@ -69,13 +108,16 @@ def _acquire_conn(host: str, port: int, timeout: float) -> http.client.HTTPSConn
         chosen.timeout = timeout
         if chosen.sock is not None:
             chosen.sock.settimeout(timeout)
+        setattr(chosen, "_emt_reused", True)
         return chosen
-    return http.client.HTTPSConnection(
+    conn = http.client.HTTPSConnection(
         host,
         port,
         timeout=timeout,
         context=create_verified_context(),
     )
+    setattr(conn, "_emt_reused", False)
+    return conn
 
 
 def close_all():
@@ -135,12 +177,18 @@ def pooled_request_bytes(
     if body is not None:
         req_headers["Content-Length"] = str(len(body))
 
-    # POST may already have been processed when reading the response fails.
-    attempts = 2 if method.upper() in {"GET", "HEAD", "OPTIONS"} else 1
-    for attempt in range(attempts):
+    # Idempotent methods always retry once on a fresh connection.
+    # Non-idempotent methods (e.g. POST) retry once ONLY when a reused keep-alive socket
+    # fails before the request was accepted (BrokenPipe/ConnectionReset on write, or
+    # RemoteDisconnected on response header read from a stale pooled connection).
+    is_idempotent = method.upper() in {"GET", "HEAD", "OPTIONS"}
+    for attempt in range(2):
         conn = _acquire_conn(host, port, timeout)
+        reused = getattr(conn, "_emt_reused", False) is True
+        request_sent = False
         try:
             conn.request(method, path, body=body, headers=req_headers)
+            request_sent = True
             resp = conn.getresponse()
             status = resp.status
             resp_headers = {k.lower(): v for k, v in resp.getheaders()}
@@ -158,13 +206,22 @@ def pooled_request_bytes(
             return status, resp_headers, data
         except OverflowError:
             raise
-        except Exception:
+        except Exception as exc:
             try:
                 conn.close()
             except Exception:
                 pass
-            if attempt == attempts - 1:
-                raise
+            can_retry_stale_post = (
+                attempt == 0
+                and reused
+                and (
+                    (not request_sent and isinstance(exc, (BrokenPipeError, ConnectionResetError, http.client.RemoteDisconnected)))
+                    or (request_sent and isinstance(exc, http.client.RemoteDisconnected))
+                )
+            )
+            if (is_idempotent and attempt == 0) or can_retry_stale_post:
+                continue
+            raise
         except BaseException:
             try:
                 conn.close()

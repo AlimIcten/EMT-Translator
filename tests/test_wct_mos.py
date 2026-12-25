@@ -116,19 +116,20 @@ class WCTManualOfStyleTests(unittest.TestCase):
     def test_fetch_wct_mos_html_handles_304_not_modified_and_etag(self):
         captured_requests = []
 
-        def fake_urlopen_304(req, timeout=20.0, context=None):
-            captured_requests.append(req)
-            raise urllib_error.HTTPError(
-                url=req.full_url,
-                code=304,
-                msg="Not Modified",
-                hdrs={},
-                fp=io.BytesIO(b""),
-            )
+        class _FakeOpener304:
+            def open(self, req, timeout=20.0):
+                captured_requests.append(req)
+                raise urllib_error.HTTPError(
+                    url=req.full_url,
+                    code=304,
+                    msg="Not Modified",
+                    hdrs={},
+                    fp=io.BytesIO(b""),
+                )
 
-        with mock.patch("src.wct_mos.urllib_request.urlopen", side_effect=fake_urlopen_304):
+        with mock.patch("src.wct_mos.urllib_request.build_opener", return_value=_FakeOpener304()):
             html_text, resp_etag, not_modified = fetch_wct_mos_html(
-                url="https://example.test/mos",
+                url="https://docs.google.com/document/d/e/test/pub",
                 etag='"etag-123"',
             )
         self.assertIsNone(html_text)
@@ -139,7 +140,7 @@ class WCTManualOfStyleTests(unittest.TestCase):
         class _FakeResp:
             headers = {"ETag": '"etag-456"'}
 
-            def read(self):
+            def read(self, _limit=None):
                 return b"<html><body>OK</body></html>"
 
             def __enter__(self):
@@ -148,9 +149,13 @@ class WCTManualOfStyleTests(unittest.TestCase):
             def __exit__(self, exc_type, exc, tb):
                 return False
 
-        with mock.patch("src.wct_mos.urllib_request.urlopen", return_value=_FakeResp()):
+        class _FakeOpener200:
+            def open(self, req, timeout=20.0):
+                return _FakeResp()
+
+        with mock.patch("src.wct_mos.urllib_request.build_opener", return_value=_FakeOpener200()):
             html_text, resp_etag, not_modified = fetch_wct_mos_html(
-                url="https://example.test/mos",
+                url="https://docs.google.com/document/d/e/test/pub",
                 etag='"etag-123"',
             )
         self.assertEqual(html_text, "<html><body>OK</body></html>")

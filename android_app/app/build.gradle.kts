@@ -43,8 +43,8 @@ android {
         applicationId = "org.emt.emttranslator"
         minSdk = 26
         targetSdk = 35
-        versionCode = 102650502
-        versionName = "2.5.2"
+        versionCode = 102650503
+        versionName = "2.5.3"
 
         ndk {
             abiFilters.clear()
@@ -59,6 +59,9 @@ android {
         !System.getenv("EMT_KEYSTORE_PASSWORD").isNullOrBlank() &&
         !System.getenv("EMT_KEY_ALIAS").isNullOrBlank() &&
         !System.getenv("EMT_KEY_PASSWORD").isNullOrBlank()
+    val allowDebugReleaseSigning =
+        System.getenv("EMT_ALLOW_DEBUG_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true ||
+            (project.findProperty("emtAllowDebugReleaseSigning") as String?)?.equals("true", ignoreCase = true) == true
 
     signingConfigs {
         getByName("debug") {
@@ -87,10 +90,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                allowDebugReleaseSigning -> signingConfigs.getByName("debug")
+                else -> null
             }
         }
         debug {
@@ -154,6 +157,27 @@ tasks.matching { it.name.contains("PythonSources") }.configureEach {
 
 tasks.matching { it.name.contains("Assets") && it.name.startsWith("merge") }.configureEach {
     dependsOn(syncSeedAssets)
+}
+
+tasks.matching { it.name in setOf("assembleRelease", "packageRelease", "bundleRelease") }.configureEach {
+    doFirst {
+        val envKeystorePath = System.getenv("EMT_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+        val envKeystoreFile = envKeystorePath?.let { File(it) }?.takeIf { it.isFile }
+        val hasSigning = envKeystoreFile != null &&
+            !System.getenv("EMT_KEYSTORE_PASSWORD").isNullOrBlank() &&
+            !System.getenv("EMT_KEY_ALIAS").isNullOrBlank() &&
+            !System.getenv("EMT_KEY_PASSWORD").isNullOrBlank()
+        val allowDebug =
+            System.getenv("EMT_ALLOW_DEBUG_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true ||
+                (project.findProperty("emtAllowDebugReleaseSigning") as String?)?.equals("true", ignoreCase = true) == true
+        if (!hasSigning && !allowDebug) {
+            throw GradleException(
+                "Release APK signing secrets (EMT_KEYSTORE_PATH, EMT_KEYSTORE_PASSWORD, EMT_KEY_ALIAS, EMT_KEY_PASSWORD) " +
+                    "are missing. Refusing to silently sign a release build with a debug keystore. " +
+                    "Set -PemtAllowDebugReleaseSigning=true only for local testing.",
+            )
+        }
+    }
 }
 
 dependencies {

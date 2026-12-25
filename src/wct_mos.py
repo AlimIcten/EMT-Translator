@@ -417,6 +417,33 @@ def parse_wct_mos_html(raw_html: str) -> List[MoSEntry]:
     return entries
 
 
+_ALLOWED_MOS_EXACT_HOSTS = frozenset({"docs.google.com", "googleusercontent.com"})
+
+
+def validate_wct_mos_url(url: str) -> str:
+    """Validate that WCT MoS fetches and redirects stay on HTTPS Google Docs hosts."""
+    from urllib.parse import urlsplit
+
+    text = str(url or "").strip()
+    if not text:
+        raise ValueError("Boş WCT MoS bağlantısı.")
+    parsed = urlsplit(text)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not host or parsed.username or parsed.password:
+        raise ValueError("WCT MoS yalnızca geçerli HTTPS bağlantılarını destekler.")
+    if host not in _ALLOWED_MOS_EXACT_HOSTS and not host.endswith(".googleusercontent.com"):
+        raise ValueError(f"Güvenilmeyen WCT MoS sunucusu: {host}")
+    return text
+
+
+class _SafeWctMosRedirectHandler(urllib_request.HTTPRedirectHandler):
+    """Ensure every redirect hop remains HTTPS on trusted Google Docs/UserContent hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_wct_mos_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch_wct_mos_html(
     url: str = WCT_MOS_URL,
     timeout: float = 20.0,
@@ -426,14 +453,19 @@ def fetch_wct_mos_html(
 
     Returns (html_text, response_etag, not_modified).
     """
+    safe_url = validate_wct_mos_url(url)
     headers = {"User-Agent": "EMT-Translator/MoS-Sync"}
     clean_etag = (etag or "").strip()
     if clean_etag:
         headers["If-None-Match"] = clean_etag
-    req = urllib_request.Request(url, headers=headers)
+    req = urllib_request.Request(safe_url, headers=headers)
     ctx = create_verified_context()
+    opener = urllib_request.build_opener(
+        urllib_request.HTTPSHandler(context=ctx),
+        _SafeWctMosRedirectHandler(),
+    )
     try:
-        with urllib_request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             resp_headers = getattr(resp, "headers", None)
             resp_etag = ""
             if resp_headers is not None:
@@ -546,6 +578,7 @@ __all__ = [
     "WCT_MOS_URL",
     "MoSEntry",
     "CharacterVoiceEntry",
+    "validate_wct_mos_url",
     "fetch_wct_mos_html",
     "parse_wct_mos_html",
     "parse_wct_character_index",

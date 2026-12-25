@@ -105,11 +105,30 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
+      - name: Configure Release Keystore from GitHub Secrets
+        env:
+          EMT_KEYSTORE_BASE64: ${{ secrets.EMT_KEYSTORE_BASE64 }}
+          EMT_KEYSTORE_PASSWORD: ${{ secrets.EMT_KEYSTORE_PASSWORD }}
+          EMT_KEY_ALIAS: ${{ secrets.EMT_KEY_ALIAS }}
+          EMT_KEY_PASSWORD: ${{ secrets.EMT_KEY_PASSWORD }}
+        run: |
+          if [ -z "$EMT_KEYSTORE_BASE64" ] || [ -z "$EMT_KEYSTORE_PASSWORD" ] || [ -z "$EMT_KEY_ALIAS" ] || [ -z "$EMT_KEY_PASSWORD" ]; then
+            echo "::error::Release signing secrets (EMT_KEYSTORE_BASE64, EMT_KEYSTORE_PASSWORD, EMT_KEY_ALIAS, EMT_KEY_PASSWORD) must be configured before building a release APK."
+            exit 1
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/emt-release.jks"
+          printf '%s' "$EMT_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          echo "EMT_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
       - name: Build Compose Release APK (arm64-v8a)
         working-directory: android_app
+        env:
+          EMT_KEYSTORE_PASSWORD: ${{ secrets.EMT_KEYSTORE_PASSWORD }}
+          EMT_KEY_ALIAS: ${{ secrets.EMT_KEY_ALIAS }}
+          EMT_KEY_PASSWORD: ${{ secrets.EMT_KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease -PemtAbi=arm64-v8a --no-daemon
       - name: Verify Compose APK via Release Gate
-        run: python tools/release_gate.py --skip-tests --apk android_app/app/build/outputs/apk/release/app-release.apk
+        run: python tools/release_gate.py --skip-tests --require-release-signing --apk android_app/app/build/outputs/apk/release/app-release.apk
       - name: Record APK SHA-256
         run: |
           mkdir -p artifacts

@@ -40,6 +40,8 @@ _FORBIDDEN_APK_NAMES = (
     "read_status.json",
     "resume_cursor.json",
     "release_tracker.json",
+    "emt_dev_hooks.py",
+    "emt_dev_hooks.pyc",
 )
 _FORBIDDEN_APK_PREFIXES = ("checkpoints/", "assets/emt_seed/checkpoints/")
 
@@ -124,9 +126,47 @@ def _elf64_min_load_align(blob: bytes) -> int | None:
     return min(aligns) if aligns else None
 
 
-def _detect_debug_signer(apk_path: Path, names: set[str], zf: zipfile.ZipFile) -> tuple[bool, str]:
-    """Best-effort detection of Android Debug keystore signing."""
+def _extract_apk_sig_block(apk_bytes: bytes) -> bytes:
+    """Return raw APK Signing Block v2/v3 bytes if present, else empty bytes."""
+    magic = b"APK Sig Block 42"
+    pos = apk_bytes.rfind(magic)
+    if pos < 24:
+        return b""
+    # 8 bytes before magic hold the block size (excluding the leading 8-byte size field).
+    try:
+        block_size = struct.unpack_from("<Q", apk_bytes, pos - 8)[0]
+    except struct.error:
+        return b""
+    block_end = pos + len(magic)
+    block_start = block_end - block_size - 8
+    if block_start < 0 or block_start >= block_end:
+        return b""
+    return apk_bytes[block_start:block_end]
+
+
+def _detect_debug_signer(
+    apk_path: Path,
+    names: set[str],
+    zf: zipfile.ZipFile,
+    apk_bytes: bytes = b"",
+) -> tuple[bool, str]:
+    """Detect Android Debug keystore signing across v1 (JAR) and v2/v3 (APK Sig Block)."""
     import shutil
+
+    apksigner = shutil.which("apksigner")
+    if apksigner:
+        proc = subprocess.run(
+            [apksigner, "verify", "--print-certs", str(apk_path)],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            if "CN=Android Debug" in proc.stdout or "Android Debug" in proc.stdout:
+                return True, "CN=Android Debug"
+            for line in proc.stdout.splitlines():
+                if "certificate DN:" in line:
+                    return False, line.strip()
+
     keytool = shutil.which("keytool")
     if keytool:
         proc = subprocess.run(
@@ -140,11 +180,19 @@ def _detect_debug_signer(apk_path: Path, names: set[str], zf: zipfile.ZipFile) -
             for line in proc.stdout.splitlines():
                 if line.strip().startswith("Owner:"):
                     return False, line.strip()
+
     for n in names:
         if n.startswith("META-INF/") and n.endswith((".RSA", ".DSA", ".EC")):
             raw = zf.read(n)
             if b"Android Debug" in raw:
                 return True, "CN=Android Debug"
+
+    sig_block = _extract_apk_sig_block(apk_bytes or apk_path.read_bytes())
+    if sig_block:
+        if b"Android Debug" in sig_block:
+            return True, "CN=Android Debug"
+        return False, "v2/v3 release certificate"
+
     return False, "unknown"
 
 
@@ -221,10 +269,11 @@ def _check_apk(apk_path: Path, pinned_pip: dict[str, str], *, require_release_si
         has_v2_sig = b"APK Sig Block 42" in apk_bytes_tail
         if not (has_v1_sig or has_v2_sig):
             raise SystemExit("[FAIL] APK imzasız görünüyor (v1 veya v2/v3 imza bloğu bulunamadı).")
-        is_debug_signed, signer_summary = _detect_debug_signer(apk_path, names, zf)
-        if require_release_signing and is_debug_signed:
+        is_debug_signed, signer_summary = _detect_debug_signer(apk_path, names, zf, apk_bytes=apk_bytes_tail)
+        if require_release_signing and (is_debug_signed or signer_summary == "unknown"):
             raise SystemExit(
-                "[FAIL] --require-release-signing etkin ancak APK Android Debug anahtarıyla imzalanmış."
+                "[FAIL] --require-release-signing etkin ancak APK geçerli bir release anahtarıyla imzalanmamış "
+                f"(tespit: {signer_summary})."
             )
 
     size_mb = apk_path.stat().st_size / (1024 * 1024)
