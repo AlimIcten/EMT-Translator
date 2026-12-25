@@ -5,12 +5,16 @@ Designed to be 100% unit-testable on desktop without Kivy or Android runtime.
 """
 import asyncio
 from datetime import datetime
+import errno
 import json
 import os
 import re
 import shutil
+import socket
+import ssl
 import threading
 import unicodedata
+from urllib import error as urllib_error
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -21,7 +25,7 @@ from .api_budget import APIBudget
 from .chapter_identity import chapter_sort_key, normalize_chapter_key
 from .config import DEFAULT_GEMINI_MODELS
 from .epub_builder import build_arc_omnibus_epub, get_epub_path
-from .exceptions import SecretStorageError, TranslationCancelledError
+from .exceptions import EMTBaseError, SecretStorageError, TranslationCancelledError
 from .logger import redact_sensitive_text
 from .release_tracker import ReleaseTracker
 from .session import AppSession
@@ -30,6 +34,15 @@ from .translator import is_separator_paragraph
 from .update_checker import CHECK_INTERVAL_OPTIONS, get_interval_label
 
 _MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
+_API_KEY_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_ERR_CODE_PREFIX_RE = re.compile(r"^\[[A-Z0-9_]+\]\s*")
+_NET_ERRNOS = frozenset({
+    code for name in (
+        "ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED", "ECONNRESET",
+        "ECONNABORTED", "ENETDOWN", "EPIPE", "ETIMEDOUT",
+    )
+    if (code := getattr(errno, name, None)) is not None
+})
 _OMNIBUS_FILENAME_RE = re.compile(
     r"^ReZero_(?:(?P<source>WCT|Syosetu)_)?Arc(?P<arc>\d+)_Omnibus\.epub$",
     re.IGNORECASE,
@@ -54,6 +67,53 @@ def _json_ok(**payload: Any) -> str:
 
 def _json_err(message: str, code: str = "error") -> str:
     return json.dumps({"ok": False, "code": code, "error": redact_sensitive_text(str(message))}, ensure_ascii=False)
+
+
+def _friendly_error(exc: Exception, fallback: str = "") -> str:
+    """Convert raw network/HTTP/runtime exceptions into concise Turkish user messages."""
+    if isinstance(exc, urllib_error.HTTPError):
+        code = int(getattr(exc, "code", 0) or 0)
+        if code in (401, 403):
+            return f"Yetkilendirme veya erişim hatası (HTTP {code})."
+        if code == 404:
+            return "İstenen kaynak bulunamadı (HTTP 404)."
+        if code == 429:
+            return "İstek sınırı geçici olarak aşıldı; kısa süre sonra tekrar deneyin."
+        if 500 <= code < 600:
+            return "Sunucu geçici olarak yanıt veremiyor; daha sonra tekrar deneyin."
+        return f"Sunucu hatası (HTTP {code})."
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "Sunucu yanıt vermedi (zaman aşımı); lütfen tekrar deneyin."
+    if isinstance(exc, ssl.SSLError):
+        return "Güvenli bağlantı (SSL/TLS) doğrulanamadı; cihaz saatini ve bağlantınızı kontrol edin."
+    if isinstance(exc, urllib_error.URLError):
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            return "Sunucu yanıt vermedi (zaman aşımı); lütfen tekrar deneyin."
+        if isinstance(reason, ssl.SSLError):
+            return "Güvenli bağlantı (SSL/TLS) doğrulanamadı; cihaz saatini ve bağlantınızı kontrol edin."
+        return "İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin."
+    if isinstance(exc, (socket.gaierror, ConnectionError)):
+        return "İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin."
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in _NET_ERRNOS:
+        return "İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin."
+    if isinstance(exc, json.JSONDecodeError):
+        return "Sunucudan veya dosyadan beklenen biçimde veri okunamadı."
+    if isinstance(exc, EMTBaseError):
+        cleaned = _ERR_CODE_PREFIX_RE.sub("", str(exc or "").strip()).strip()
+        return cleaned or fallback or "İşlem sırasında bir hata oluştu."
+    raw = str(exc or "").strip()
+    low = raw.lower()
+    if any(tok in low for tok in ("<urlopen error", "name or service not known", "no address associated with hostname", "temporary failure in name resolution", "connection refused", "network is unreachable")):
+        return "İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin."
+    if "timed out" in low or "timeout" in low:
+        return "Sunucu yanıt vermedi (zaman aşımı); lütfen tekrar deneyin."
+    if "ssl" in low or "certificate verify failed" in low:
+        return "Güvenli bağlantı (SSL/TLS) doğrulanamadı; cihaz saatini ve bağlantınızı kontrol edin."
+    cleaned = _ERR_CODE_PREFIX_RE.sub("", raw).strip()
+    if cleaned:
+        return cleaned
+    return fallback or "İşlem sırasında beklenmeyen bir hata oluştu."
 
 
 def _mask_key(key: str) -> str:
@@ -364,13 +424,14 @@ class EMTBridge:
                 "reason": "API anahtarı yeniden girildiğinde kaldığınız yerden devam edebilirsiniz.",
             }
         active_arc = int(getattr(target, "active_arc", 10) or 10)
-        next_key = str(getattr(target, "next_chapter_to_translate", "") or "1")
+        all_completed = bool(getattr(target, "all_catalog_completed", False))
+        raw_next = str(getattr(target, "next_chapter_to_translate", "") or "")
+        next_key = "" if all_completed else (raw_next or "1")
         has_history = bool(getattr(target, "has_local_progress", False))
         resume_from_arc = int(getattr(target, "resume_from_arc", 0) or 0)
         last_completed = str(getattr(target, "last_completed_chapter", "") or "")
         last_worked = str(getattr(target, "last_worked_chapter", "") or "")
         resume_incomplete = bool(getattr(target, "resume_incomplete", False))
-        all_completed = bool(getattr(target, "all_catalog_completed", False))
 
         reason = ""
         if resume_incomplete and last_worked:
@@ -701,9 +762,12 @@ class EMTBridge:
             entries = asyncio.run(coro) if asyncio.iscoroutine(coro) else coro
             return _json_ok(fetched=len(entries or []))
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "Bölüm listesi alınamadı."))
 
     def translate_toc_titles(self, source: str = "syosetu", arc: int = 10) -> str:
+        with self._lock:
+            if self._is_running:
+                return _json_err("Aktif çeviri sürerken bölüm başlıkları çevrilemez.", code="busy")
         try:
             src = "wct" if str(source).lower() == "wct" else "syosetu"
             arc_num = int(arc)
@@ -717,7 +781,7 @@ class EMTBridge:
                 code="secret_storage_error",
             )
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "Başlıklar çevrilemedi."))
 
     def reset_toc_titles(self, source: str = "syosetu", arc: int = 10, reset_all: bool = False) -> str:
         with self._lock:
@@ -996,7 +1060,7 @@ class EMTBridge:
                     )
             return _json_ok(**result)
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "Konuşmacı tespiti başarısız."))
 
     def update_paragraph_speaker(
         self,
@@ -1249,7 +1313,7 @@ class EMTBridge:
             repo.refresh_arc(int(arc), force=bool(force))
             return self.get_gallery_state(int(arc), volume=volume)
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "Galeri yenilenemedi."))
 
     def ensure_gallery_image(self, url: str, tier: str = "thumb") -> str:
         try:
@@ -1257,7 +1321,7 @@ class EMTBridge:
             path = cache.fetch_to_cache(url, tier="full" if tier == "full" else "thumb")
             return _json_ok(path=str(path) if path else "")
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "Görsel indirilemedi."))
 
     def clear_gallery_cache(self) -> str:
         try:
@@ -1314,18 +1378,26 @@ class EMTBridge:
         except Exception as exc:
             return _json_err(str(exc))
 
-    def upsert_glossary_term(self, src: str, tr: str, category: str = "terms") -> str:
+    def upsert_glossary_term(self, src: str, tr: str, category: str = "terms", previous_src: str = "") -> str:
         try:
             gl = self.session.get_glossary(path=str(self._root / "glossary.json"), lazy_patterns=True)
             s, t = str(src or "").strip(), str(tr or "").strip()
+            prev = str(previous_src or "").strip()
             if not s or not t:
                 return _json_err("Kaynak ve Türkçe karşılık boş olamaz.", code="invalid")
+            gl._refresh_user_terms()
+            if (not prev or prev == s) and s not in gl.user_custom_terms:
+                base_entry = getattr(gl, "_base_jp_to_tr", {}).get(s)
+                if base_entry is not None and str(base_entry[0]).strip() == t:
+                    return _json_ok(src=s, tr=t, unchanged=True)
             added = gl.add_user_terms([(s, t)], strict_auto=False)
             if not added:
                 return _json_err("Geçersiz terim formatı (çok kısa/uzun veya geçersiz karakterler).", code="invalid")
+            if prev and prev != s:
+                gl.remove_user_term(prev)
             return _json_ok(src=s, tr=t)
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "Terim kaydedilemedi."))
 
     def delete_glossary_term(self, src: str) -> str:
         try:
@@ -1398,7 +1470,7 @@ class EMTBridge:
             )
             return _json_ok(**report.to_dict())
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "Sözlük denetimi başarısız."))
 
     def apply_glossary_audit(self, actions_json: str) -> str:
         try:
@@ -1440,7 +1512,7 @@ class EMTBridge:
                 if isinstance(wct_cur, dict) and wct_cur.get("arc"):
                     detail_parts.append(f"WCT Arc {wct_cur.get('arc')}/{wct_cur.get('chapter_key', '?')}")
                 if isinstance(syo_cur, dict) and syo_cur.get("arc"):
-                    detail_parts.append(f"Syo Arc {syo_cur.get('arc')}/{syo_cur.get('chapter_key', '?')}")
+                    detail_parts.append(f"Syosetu Arc {syo_cur.get('arc')}/{syo_cur.get('chapter_key', '?')}")
             if countdown:
                 parts.append(countdown)
             label = " · ".join(parts) if parts else "Otomatik tarama hazır"
@@ -1460,7 +1532,7 @@ class EMTBridge:
             res = mgr.sync_now(force=bool(force))
             err = str(getattr(res, "error", "") or "").strip()
             if err:
-                return _json_err(err)
+                return _json_err(_friendly_error(RuntimeError(err), "Tarama başarısız."))
             summary = str(getattr(res, "summary_text", "") or "").strip() or "Sözlük taraması tamamlandı"
             return _json_ok(
                 summary=summary,
@@ -1468,7 +1540,7 @@ class EMTBridge:
                 updated_voices=int(getattr(res, "updated_voices", 0) or 0),
             )
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "Tarama başarısız."))
 
     # ---------------- SETTINGS & UPDATES ----------------
 
@@ -1577,6 +1649,12 @@ class EMTBridge:
             incoming = [p.strip() for p in raw_parts if p.strip()]
             if not incoming:
                 return _json_err("API anahtarı boş olamaz.", code="invalid")
+            for item in incoming:
+                if not _API_KEY_TOKEN_RE.fullmatch(item):
+                    return _json_err(
+                        "Geçersiz API anahtarı biçimi. Anahtar 16–128 karakter olmalı; boşluk, bağlantı veya özel sembol içermemelidir.",
+                        code="invalid",
+                    )
             try:
                 cfg = self.session.get_config(reload=True)
                 existing = list(self._all_api_keys(cfg))
@@ -1740,7 +1818,7 @@ class EMTBridge:
                 last_checked_at=str(res.get("last_checked_at") or ""),
             )
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "Modeller taranamadı."))
 
     def auto_refresh_models_if_due(self) -> str:
         with self._lock:
@@ -1892,7 +1970,7 @@ class EMTBridge:
                 notification_body=notif_body,
             )
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "Yeni bölüm kontrolü başarısız."))
 
     def ack_new_chapter_notifications(self) -> str:
         try:
@@ -1914,7 +1992,7 @@ class EMTBridge:
             is_dismissed = bool(getattr(res, "dismissed", False))
             has_upd = bool(raw_has_upd and (bool(force) or not is_dismissed))
             if err and not has_upd:
-                return _json_err(err)
+                return _json_err(_friendly_error(RuntimeError(err), "Güncelleme kontrol edilemedi."))
             rel = getattr(res, "release", None)
             if rel is not None:
                 self._last_release_info = rel
@@ -1928,7 +2006,7 @@ class EMTBridge:
                 notes=str(getattr(rel, "body", "") or ""),
             )
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "Güncelleme kontrol edilemedi."))
 
     def download_app_update(self, progress_cb=None) -> str:
         try:
@@ -1969,7 +2047,7 @@ class EMTBridge:
             )
             return _json_ok(apk_path=str(Path(apk_path).resolve()), sha256_verified=bool(sha_verified))
         except Exception as exc:
-            return _json_err(str(exc))
+            return _json_err(_friendly_error(exc, "APK indirilemedi."))
 
     def dismiss_app_update(self, version: str) -> str:
         try:

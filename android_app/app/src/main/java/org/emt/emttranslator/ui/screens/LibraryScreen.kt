@@ -36,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -112,6 +113,30 @@ fun LibraryScreen(
         )
         ThinDivider()
 
+        if (vm.taggingSpeakers || vm.exportingEpub) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface)
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = if (vm.taggingSpeakers) "Konuşmacılar zeki modelle taranıyor…" else "EPUB hazırlanıyor…",
+                    color = c.accent,
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(5.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    color = c.accent,
+                    trackColor = c.divider,
+                )
+            }
+            ThinDivider()
+        }
+
         if (vm.libraryLoading && vm.libraryItems.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp)
@@ -119,11 +144,14 @@ fun LibraryScreen(
         } else if (vm.libraryItems.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val hasActiveFilter = vm.libraryQuery.isNotBlank() ||
+                        (vm.libraryFilter != "all" && vm.libraryFilter != "omnibus" && vm.libraryTotalCount > 0)
                     Text(
-                        text = if (vm.libraryFilter == "omnibus") {
-                            "Henüz Omnibus kitabı oluşturulmadı"
-                        } else {
-                            "Bu filtrede kayıtlı bölüm yok"
+                        text = when {
+                            vm.libraryFilter == "omnibus" -> "Henüz Omnibus kitabı oluşturulmadı"
+                            hasActiveFilter -> "Arama veya filtreyle eşleşen bölüm yok"
+                            vm.libraryTotalCount == 0 -> "Henüz çevrilmiş bölüm yok"
+                            else -> "Bu filtrede kayıtlı bölüm yok"
                         },
                         color = c.textSub,
                         fontFamily = PlusJakartaSans,
@@ -137,6 +165,24 @@ fun LibraryScreen(
                             filled = true,
                             tonal = true,
                             onClick = { showOmnibusSheet = true },
+                        )
+                    } else if (hasActiveFilter) {
+                        Spacer(Modifier.height(12.dp))
+                        CompactPillButton(
+                            text = "Filtreyi Temizle",
+                            filled = false,
+                            onClick = {
+                                vm.setLibrarySearchQuery("")
+                                vm.setLibraryFilterMode("all")
+                            },
+                        )
+                    } else if (vm.libraryTotalCount == 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Çeviri sekmesinden ilk bölümünüzü çevirebilirsiniz.",
+                            color = c.textMuted,
+                            fontFamily = PlusJakartaSans,
+                            fontSize = 12.sp,
                         )
                     }
                 }
@@ -281,24 +327,6 @@ fun LibraryScreen(
                         },
                     )
                     SheetActionRow(
-                        icon = Icons.Outlined.RecordVoiceOver,
-                        label = "Konuşmacıları Bul (Zeki Model)",
-                        onClick = {
-                            menuItem = null
-                            vm.tagSpeakersForChapter(item.chapterId, force = item.speakerCount > 0)
-                        },
-                    )
-                    if (item.speakerCount > 0) {
-                        SheetActionRow(
-                            icon = Icons.Outlined.Refresh,
-                            label = "EPUB'ı Güncelle (Konuşmacılı)",
-                            onClick = {
-                                menuItem = null
-                                vm.exportChapterEpub(item.chapterId, silent = false, force = true)
-                            },
-                        )
-                    }
-                    SheetActionRow(
                         icon = Icons.Outlined.Share,
                         label = "EPUB Paylaş",
                         onClick = {
@@ -366,7 +394,12 @@ fun LibraryScreen(
                     )
                     SheetActionRow(
                         icon = Icons.Outlined.RecordVoiceOver,
-                        label = "Konuşmacıları Bul (Zeki Model)",
+                        label = when {
+                            vm.taggingSpeakers -> "Konuşmacılar taranıyor…"
+                            vm.progress.isRunning -> "Konuşmacıları Bul (Çeviri sürüyor)"
+                            else -> "Konuşmacıları Bul (Zeki Model)"
+                        },
+                        enabled = !vm.taggingSpeakers && !vm.progress.isRunning,
                         onClick = {
                             menuItem = null
                             vm.tagSpeakersForChapter(item.chapterId, force = item.speakerCount > 0)
@@ -533,14 +566,19 @@ private fun SheetActionRow(
     icon: ImageVector,
     label: String,
     danger: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val c = LocalEMTColors.current
-    val fg = if (danger) c.danger else c.text
+    val fg = when {
+        !enabled -> c.textMuted
+        danger -> c.danger
+        else -> c.text
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

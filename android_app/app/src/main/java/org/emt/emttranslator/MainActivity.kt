@@ -57,10 +57,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -109,6 +111,7 @@ private sealed interface OverlayRoute {
 
 class MainActivity : ComponentActivity() {
     private lateinit var viewModel: EMTViewModel
+    private var pendingRestoreFile by mutableStateOf<File?>(null)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -188,9 +191,8 @@ class MainActivity : ComponentActivity() {
                     }
                     handedOff = true
                     withContext(Dispatchers.Main) {
-                        viewModel.restoreBackup(dest.absolutePath) {
-                            dest.delete()
-                        }
+                        pendingRestoreFile?.delete()
+                        pendingRestoreFile = dest
                     }
                 } catch (e: IllegalArgumentException) {
                     withContext(Dispatchers.Main) {
@@ -224,10 +226,47 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = initialBarStyle, navigationBarStyle = initialBarStyle)
 
         setContent {
-            var overlay by remember { mutableStateOf<OverlayRoute>(OverlayRoute.None) }
+            var overlayType by rememberSaveable { mutableStateOf("none") }
+            var overlayReaderId by rememberSaveable { mutableStateOf("") }
+            var overlayGalleryIndex by rememberSaveable { mutableIntStateOf(0) }
+            val overlay = when (overlayType) {
+                "settings" -> OverlayRoute.Settings
+                "reader" -> if (overlayReaderId.isNotBlank()) OverlayRoute.Reader(overlayReaderId) else OverlayRoute.None
+                "gallery" -> OverlayRoute.GalleryViewer(overlayGalleryIndex)
+                else -> OverlayRoute.None
+            }
+            val updateOverlay: (OverlayRoute) -> Unit = { route ->
+                when (route) {
+                    OverlayRoute.None -> {
+                        overlayType = "none"
+                    }
+                    OverlayRoute.Settings -> {
+                        overlayType = "settings"
+                    }
+                    is OverlayRoute.Reader -> {
+                        overlayReaderId = route.chapterId
+                        overlayType = "reader"
+                    }
+                    is OverlayRoute.GalleryViewer -> {
+                        overlayGalleryIndex = route.startIndex
+                        overlayType = "gallery"
+                    }
+                }
+            }
 
             LaunchedEffect(Unit) {
                 viewModel.bootstrap()
+            }
+
+            LaunchedEffect(overlayType, overlayReaderId, viewModel.isBootstrapped) {
+                if (viewModel.isBootstrapped && overlayType == "reader" && overlayReaderId.isNotBlank()) {
+                    if (viewModel.reader.chapterId != overlayReaderId && !viewModel.reader.isLoading) {
+                        viewModel.openReader(overlayReaderId) { updateOverlay(OverlayRoute.None) }
+                    }
+                }
+                if (viewModel.isBootstrapped && overlayType == "gallery" && viewModel.galleryItems.isEmpty() && !viewModel.galleryLoading) {
+                    viewModel.loadGallery(viewModel.galleryArc, viewModel.galleryVolume, persist = false)
+                }
             }
 
             val effectiveThemeId = if (overlay is OverlayRoute.Reader && viewModel.readerThemeId != "same") {
@@ -253,7 +292,7 @@ class MainActivity : ComponentActivity() {
                 EMTAppShell(
                     vm = viewModel,
                     overlay = overlay,
-                    onOverlayChange = { overlay = it },
+                    onOverlayChange = updateOverlay,
                     onEnsureNotificationPermission = { ensureNotificationPermission() },
                     onIsNotificationPermissionGranted = { isNotificationPermissionGranted() },
                     onSendTestNotification = { sendTestNotification() },
@@ -273,6 +312,56 @@ class MainActivity : ComponentActivity() {
                     onShareDiagnosticsText = { text -> exportDiagnosticsToShare(text) },
                     deviceInfoJson = buildDeviceInfoJson(),
                 )
+
+                pendingRestoreFile?.let { file ->
+                    val dc = LocalEMTColors.current
+                    AlertDialog(
+                        onDismissRequest = {
+                            pendingRestoreFile = null
+                            file.delete()
+                        },
+                        containerColor = dc.surface,
+                        titleContentColor = dc.text,
+                        textContentColor = dc.textSub,
+                        title = {
+                            Text(
+                                text = "Yedekten Geri Yüklensin mi?",
+                                fontFamily = PlusJakartaSans,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = "Seçilen yedek mevcut ayarlarınızı, özel sözlüğünüzü, okuma konumlarınızı ve eşleşen bölüm kayıtlarınızı değiştirecektir. API anahtarlarınız korunur. Devam etmek istiyor musunuz?",
+                                fontFamily = PlusJakartaSans,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    pendingRestoreFile = null
+                                    viewModel.restoreBackup(file.absolutePath) {
+                                        file.delete()
+                                    }
+                                },
+                            ) {
+                                Text("Geri Yükle", color = dc.danger, fontWeight = FontWeight.SemiBold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    pendingRestoreFile = null
+                                    file.delete()
+                                },
+                            ) {
+                                Text("Vazgeç", color = dc.textSub)
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -643,7 +732,11 @@ private fun EMTAppShell(
 ) {
     val c = LocalEMTColors.current
     val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(initialPage = MainTab.TRANSLATE.ordinal) { MainTab.entries.size }
+    var savedTabIndex by rememberSaveable { mutableIntStateOf(MainTab.TRANSLATE.ordinal) }
+    val pagerState = rememberPagerState(initialPage = savedTabIndex.coerceIn(0, MainTab.entries.lastIndex)) { MainTab.entries.size }
+    LaunchedEffect(pagerState.currentPage) {
+        savedTabIndex = pagerState.currentPage
+    }
     val activeTab by remember {
         derivedStateOf { MainTab.entries[pagerState.currentPage.coerceIn(0, MainTab.entries.lastIndex)] }
     }
@@ -782,8 +875,9 @@ private fun EMTAppShell(
                             },
                             onStartChapterQuick = { source, arc, key ->
                                 onEnsureNotificationPermission()
-                                vm.startTranslation(source, arc, key)
-                                scope.launch { pagerState.animateScrollToPage(MainTab.TRANSLATE.ordinal) }
+                                if (vm.startTranslation(source, arc, key)) {
+                                    scope.launch { pagerState.animateScrollToPage(MainTab.TRANSLATE.ordinal) }
+                                }
                             },
                             onNavigateToTranslate = {
                                 scope.launch { pagerState.animateScrollToPage(MainTab.TRANSLATE.ordinal) }

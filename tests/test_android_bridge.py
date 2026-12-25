@@ -401,6 +401,94 @@ class AndroidBridgeTests(unittest.TestCase):
             finally:
                 bridge.close()
 
+    def test_v254_validation_friendly_errors_busy_guards_and_glossary_rename(self):
+        import urllib.error
+        from unittest.mock import MagicMock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = self._make_bridge(Path(tmp))
+            try:
+                # 1. API key validation rejects whitespace, URLs, too short, and bad symbols
+                for bad_key in ("short_key", "https://example.com/key", "AIza bad key with spaces 123", "AIza!@#$%^&*()12345678"):
+                    res = json.loads(bridge.add_api_key(bad_key))
+                    self.assertFalse(res["ok"], bad_key)
+                    self.assertEqual(res["code"], "invalid", bad_key)
+
+                # 2. _friendly_error hides raw urlopen / DNS strings on network errors
+                toc = bridge.session.get_toc_manager()
+                with patch.object(toc, "fetch_and_merge_toc", side_effect=urllib.error.URLError("Name or service not known")):
+                    err_res = json.loads(bridge.refresh_toc("syosetu", 10))
+                self.assertFalse(err_res["ok"])
+                self.assertNotIn("urlopen", err_res["error"].lower())
+                self.assertNotIn("Name or service not known", err_res["error"])
+                self.assertIn("İnternet bağlantısı", err_res["error"])
+
+                # Gallery refresh also uses _friendly_error
+                repo = bridge.session.get_illustration_repository()
+                with patch.object(repo, "refresh_arc", side_effect=TimeoutError("timed out")):
+                    g_err = json.loads(bridge.refresh_gallery(10))
+                self.assertFalse(g_err["ok"])
+                self.assertIn("zaman aşımı", g_err["error"].lower())
+
+                # 3. translate_toc_titles refuses while active translation runs
+                with bridge._lock:
+                    bridge._is_running = True
+                try:
+                    busy_res = json.loads(bridge.translate_toc_titles("syosetu", 10))
+                    self.assertFalse(busy_res["ok"])
+                    self.assertEqual(busy_res["code"], "busy")
+                finally:
+                    with bridge._lock:
+                        bridge._is_running = False
+
+                # 4. all_catalog_completed=True does not fabricate chapter_key="1"
+                fake_target = MagicMock(
+                    active_arc=10,
+                    next_chapter_to_translate="",
+                    has_local_progress=True,
+                    resume_from_arc=10,
+                    last_completed_chapter="50",
+                    last_worked_chapter="50",
+                    resume_incomplete=False,
+                    all_catalog_completed=True,
+                )
+                with patch.object(bridge.session, "get_resume_target", return_value=fake_target):
+                    rem = json.loads(bridge.get_resume_summary("syosetu"))
+                self.assertTrue(rem["ok"])
+                self.assertTrue(rem["resume"]["all_catalog_completed"])
+                self.assertEqual(rem["resume"]["chapter_key"], "")
+
+                # 5. upsert_glossary_term skips redundant base clone and handles previous_src rename
+                unch = json.loads(bridge.upsert_glossary_term("Witchbeast", "Cadı Canavarı"))
+                self.assertTrue(unch["ok"])
+                self.assertTrue(unch.get("unchanged"))
+                gl_custom = json.loads(bridge.get_glossary_entries("custom", ""))
+                self.assertEqual(gl_custom["total"], 0)
+
+                add1 = json.loads(bridge.upsert_glossary_term("オットー", "Otto"))
+                self.assertTrue(add1["ok"])
+                ren = json.loads(bridge.upsert_glossary_term("オットー・スーウェン", "Otto Suwen", "terms", "オットー"))
+                self.assertTrue(ren["ok"])
+                gl_after = json.loads(bridge.get_glossary_entries("custom", ""))
+                srcs = [it["src"] for it in gl_after["items"]]
+                self.assertIn("オットー・スーウェン", srcs)
+                self.assertNotIn("オットー", srcs)
+
+                # 6. get_glossary_sync_status uses full "Syosetu Arc" label
+                sync_mgr = bridge.session.get_glossary_sync_manager()
+                fake_st = MagicMock(
+                    countdown_text="Hazır",
+                    is_due=False,
+                    last_summary={"syosetu_cursor": {"arc": 10, "chapter_key": "50"}},
+                )
+                with patch.object(sync_mgr, "get_status", return_value=fake_st):
+                    st_res = json.loads(bridge.get_glossary_sync_status())
+                self.assertTrue(st_res["ok"])
+                self.assertIn("Syosetu Arc 10/50", st_res["status"]["detail"])
+                self.assertNotIn("Syo Arc", st_res["status"]["detail"])
+            finally:
+                bridge.close()
+
 
 if __name__ == "__main__":
     unittest.main()

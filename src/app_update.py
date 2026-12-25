@@ -471,13 +471,21 @@ class AppUpdateManager:
                 checked_network=True,
                 error=msg,
             )
-        except Exception as exc:
+        except (urllib_error.URLError, TimeoutError, OSError):
             return UpdateCheckResult(
                 update_available=False,
                 current_version=cur_clean,
                 release=ReleaseInfo.from_dict(state_before.get("latest_release")),
                 checked_network=True,
-                error=f"Güncelleme kontrolü başarısız: {exc}",
+                error="Güncelleme kontrolü başarısız: internet bağlantısı kurulamadı veya sunucuya erişilemedi.",
+            )
+        except Exception:
+            return UpdateCheckResult(
+                update_available=False,
+                current_version=cur_clean,
+                release=ReleaseInfo.from_dict(state_before.get("latest_release")),
+                checked_network=True,
+                error="Güncelleme kontrolü başarısız; lütfen daha sonra tekrar deneyin.",
             )
 
     def _record_check(

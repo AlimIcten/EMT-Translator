@@ -42,10 +42,12 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -92,6 +94,7 @@ fun GalleryScreen(
     var showArcSheet by remember { mutableStateOf(false) }
     var showVolumeSheet by remember { mutableStateOf(false) }
     var showPartialInfoSheet by remember { mutableStateOf(false) }
+    var showClearCacheConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (vm.galleryItems.isEmpty()) {
@@ -105,70 +108,6 @@ fun GalleryScreen(
             subtitle = if (vm.galleryVolume > 0) "Arc ${vm.galleryArc} · Cilt ${vm.galleryVolume}" else "Arc ${vm.galleryArc} · Tüm Ciltler",
             onOpenSettings = onOpenSettings,
             trailing = {
-                Row(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(17.dp))
-                        .background(c.surface)
-                        .border(1.dp, c.divider, RoundedCornerShape(17.dp))
-                        .clickable { showArcSheet = true }
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Arc ${vm.galleryArc}",
-                        color = c.text,
-                        fontFamily = PlusJakartaSans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = "Arc seç",
-                        tint = c.textSub,
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-                if (vm.galleryVolumes.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(17.dp))
-                            .background(if (vm.galleryVolume > 0) c.accentSoft else c.surface)
-                            .border(1.dp, c.divider, RoundedCornerShape(17.dp))
-                            .clickable { showVolumeSheet = true }
-                            .padding(horizontal = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (vm.galleryVolume > 0) "C${vm.galleryVolume}" else "Cilt",
-                            color = if (vm.galleryVolume > 0) c.accentSoftOn else c.textSub,
-                            fontFamily = PlusJakartaSans,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp,
-                        )
-                        Icon(
-                            imageVector = Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = "Cilt filtrele",
-                            tint = if (vm.galleryVolume > 0) c.accentSoftOn else c.textSub,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-                if (vm.galleryPartialVolumes.isNotEmpty()) {
-                    IconButton(
-                        onClick = { showPartialInfoSheet = true },
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Info,
-                            contentDescription = "Kısmi yayın bilgisi",
-                            tint = c.accent,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
                 IconButton(
                     enabled = !vm.galleryRefreshing,
                     onClick = { vm.refreshGalleryFromWeb() },
@@ -190,6 +129,100 @@ fun GalleryScreen(
                 }
             },
         )
+        // Filter strip below top bar so "Galeri" and subtitle never truncate
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.divider, RoundedCornerShape(18.dp))
+                    .clickable { showArcSheet = true }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Arc ${vm.galleryArc}",
+                    color = c.text,
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Arc seç",
+                    tint = c.textSub,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            if (vm.galleryVolumes.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(if (vm.galleryVolume > 0) c.accentSoft else c.surface)
+                        .border(1.dp, c.divider, RoundedCornerShape(18.dp))
+                        .clickable { showVolumeSheet = true }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (vm.galleryVolume > 0) "Cilt ${vm.galleryVolume}" else "Tüm Ciltler",
+                        color = if (vm.galleryVolume > 0) c.accentSoftOn else c.textSub,
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = "Cilt filtrele",
+                        tint = if (vm.galleryVolume > 0) c.accentSoftOn else c.textSub,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            if (vm.galleryPartialVolumes.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(c.accentSoft)
+                        .clickable { showPartialInfoSheet = true }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "Kısmi yayın bilgisi",
+                        tint = c.accentSoftOn,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Kısmi",
+                        color = c.accentSoftOn,
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
         ThinDivider()
 
         if ((vm.galleryLoading || vm.galleryRefreshing) && vm.galleryItems.isEmpty()) {
@@ -332,9 +365,9 @@ fun GalleryScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 showArcSheet = false
-                                vm.clearGalleryCache()
+                                showClearCacheConfirm = true
                             }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Outlined.DeleteSweep, contentDescription = null, tint = c.textMuted, modifier = Modifier.size(16.dp))
@@ -493,6 +526,44 @@ fun GalleryScreen(
             }
         }
     }
+
+    if (showClearCacheConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearCacheConfirm = false },
+            containerColor = c.surface,
+            titleContentColor = c.text,
+            textContentColor = c.textSub,
+            title = {
+                Text(
+                    text = "Görsel Önbelleği Temizlensin mi?",
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = "Cihaza indirilmiş illüstrasyonlar (${vm.galleryCacheSizeText}) silinecek. Görüntülediğinizde internetten yeniden indirilirler.",
+                    fontFamily = PlusJakartaSans,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearCacheConfirm = false
+                        vm.clearGalleryCache()
+                    },
+                ) {
+                    Text("Temizle", color = c.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearCacheConfirm = false }) {
+                    Text("Vazgeç", color = c.textSub)
+                }
+            },
+        )
+    }
 }
 
 /**
@@ -563,28 +634,44 @@ fun GalleryFullscreenOverlay(
                         .size(40.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.58f))
-                        .clickable {
+                        .clickable(enabled = !vm.galleryImageBusy) {
                             vm.ensureGalleryLocalFile(current) { path ->
                                 onSaveImage(path, current.caption.ifBlank { current.id })
                             }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.Download, contentDescription = "Kaydet", tint = Color.White, modifier = Modifier.size(20.dp))
+                    if (vm.galleryImageBusy) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Icon(Icons.Outlined.Download, contentDescription = "Kaydet", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
                 }
                 Box(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.58f))
-                        .clickable {
+                        .clickable(enabled = !vm.galleryImageBusy) {
                             vm.ensureGalleryLocalFile(current) { path ->
                                 onShareFile(path)
                             }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.Share, contentDescription = "Paylaş", tint = Color.White, modifier = Modifier.size(20.dp))
+                    if (vm.galleryImageBusy) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Icon(Icons.Outlined.Share, contentDescription = "Paylaş", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
                 }
             }
             Box(

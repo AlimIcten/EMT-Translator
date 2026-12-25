@@ -107,6 +107,7 @@ fun SettingsScreen(
     var showAddModelSheet by remember { mutableStateOf(false) }
     var deleteKeyConfirm by remember { mutableStateOf<MaskedApiKey?>(null) }
     var deleteModelConfirm by remember { mutableStateOf<String?>(null) }
+    var resetModelsConfirm by remember { mutableStateOf(false) }
     var resetAllTitlesConfirm by remember { mutableStateOf(false) }
     var newKeyText by remember { mutableStateOf("") }
     var showKeyPlain by remember { mutableStateOf(false) }
@@ -241,7 +242,7 @@ fun SettingsScreen(
                     )
                     IconButton(
                         onClick = { showKeyHelpSheet = true },
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
@@ -349,8 +350,8 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         enabled = !vm.progress.isRunning,
-                        onClick = { vm.resetModelsToDefault() },
-                        modifier = Modifier.size(34.dp),
+                        onClick = { resetModelsConfirm = true },
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.RestartAlt,
@@ -505,7 +506,7 @@ fun SettingsScreen(
                         IconButton(
                             onClick = { vm.moveModel(idx, -1) },
                             enabled = idx > 0 && !vm.progress.isRunning,
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
                                 Icons.Outlined.ArrowUpward,
@@ -517,7 +518,7 @@ fun SettingsScreen(
                         IconButton(
                             onClick = { vm.moveModel(idx, 1) },
                             enabled = idx < st.models.lastIndex && !vm.progress.isRunning,
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
                                 Icons.Outlined.ArrowDownward,
@@ -529,7 +530,7 @@ fun SettingsScreen(
                         IconButton(
                             onClick = { deleteModelConfirm = model },
                             enabled = st.models.size > 1 && !vm.progress.isRunning,
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
                                 Icons.Outlined.DeleteOutline,
@@ -562,7 +563,7 @@ fun SettingsScreen(
                 // Thinking Level 3-option selector
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Düşünme (Thinking) Seviyesi",
+                        text = "Düşünme Seviyesi",
                         color = c.text,
                         fontWeight = FontWeight.Medium,
                         fontSize = 13.sp,
@@ -594,13 +595,13 @@ fun SettingsScreen(
                             ) {
                                 Text(
                                     text = title,
-                                    color = if (selected) c.accent else c.text,
+                                    color = if (selected) c.accentSoftOn else c.text,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 12.sp,
                                 )
                                 Text(
                                     text = sub,
-                                    color = if (selected) c.accent else c.textMuted,
+                                    color = if (selected) c.accentSoftOn else c.textMuted,
                                     fontSize = 10.sp,
                                 )
                             }
@@ -609,7 +610,7 @@ fun SettingsScreen(
                     val thinkingDesc = when (st.translationThinkingLevel) {
                         "minimal" -> "En düşük gecikme ve token tüketimi; akıcı ama karmaşık sahnelerde daha az muhakeme."
                         "default" -> "Modelin varsayılan derin düşünmesi; yavaş yanıt ve yüksek düşünme gecikmesi."
-                        else -> "Helium/Hydrogen için dengeli: yüksek edebi kaliteyi korurken 2–3x daha hızlı yanıt."
+                        else -> "Zeki modeller için dengeli: yüksek edebi kaliteyi korurken 2–3x daha hızlı yanıt."
                     }
                     Text(thinkingDesc, color = c.textMuted, fontSize = 11.sp, lineHeight = 15.sp)
                 }
@@ -903,7 +904,7 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 CompactPillButton(
-                    text = if (vm.backupBusy) "Hazırlanıyor…" else "Tam Yedek Al (.zip)",
+                    text = if (vm.creatingBackup) "Hazırlanıyor…" else "Tam Yedek Al (.zip)",
                     filled = false,
                     enabled = !vm.backupBusy,
                     onClick = {
@@ -914,7 +915,7 @@ fun SettingsScreen(
                     },
                 )
                 CompactPillButton(
-                    text = "Yedekten Geri Yükle",
+                    text = if (vm.restoringBackup) "Geri yükleniyor…" else "Yedekten Geri Yükle",
                     filled = false,
                     enabled = !vm.backupBusy && !vm.progress.isRunning,
                     onClick = onRequestRestoreBackup,
@@ -963,7 +964,7 @@ fun SettingsScreen(
             ) {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("EMT Translator", color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text("Sürüm v${st.version} · Jetpack Compose", color = c.textSub, fontSize = 12.sp)
+                    Text("Sürüm v${st.version}", color = c.textSub, fontSize = 12.sp)
                 }
                 CompactPillButton(
                     text = if (vm.checkingAppUpdate) "Kontrol ediliyor…" else "Güncelleme Kontrolü",
@@ -1023,6 +1024,38 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteModelConfirm = null }) {
+                    Text("Vazgeç", color = c.textSub)
+                }
+            },
+        )
+    }
+
+    if (resetModelsConfirm) {
+        AlertDialog(
+            onDismissRequest = { resetModelsConfirm = false },
+            containerColor = c.surface,
+            titleContentColor = c.text,
+            textContentColor = c.textSub,
+            title = { Text("Varsayılan Modellere Dönülsün mü?", fontFamily = PlusJakartaSans, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Özel model listeniz ve sıralamanız kaldırılıp varsayılan Gemini model öncelik listesi yüklenecek.",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        resetModelsConfirm = false
+                        vm.resetModelsToDefault()
+                    },
+                ) {
+                    Text("Sıfırla", color = c.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetModelsConfirm = false }) {
                     Text("Vazgeç", color = c.textSub)
                 }
             },
@@ -1099,7 +1132,7 @@ fun SettingsScreen(
                             }
                         }
                         if (active) {
-                            Text("Aktif", color = c.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Seçili", color = c.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -1135,7 +1168,7 @@ fun SettingsScreen(
                         fontSize = 14.sp,
                     )
                     if (st.uiReaderTheme == "same") {
-                        Text("Aktif", color = c.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        Text("Seçili", color = c.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                     }
                 }
                 AllCharacterPalettes.forEach { pal ->
@@ -1160,7 +1193,7 @@ fun SettingsScreen(
                             }
                         }
                         if (active) {
-                            Text("Aktif", color = c.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Seçili", color = c.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -1262,10 +1295,12 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(16.dp))
                 CompactPillButton(
-                    text = "Güvenli Olarak Kaydet",
+                    text = if (vm.formSaving) "Kaydediliyor…" else "Güvenli Olarak Kaydet",
+                    enabled = newKeyText.isNotBlank() && !vm.formSaving,
                     onClick = {
-                        vm.addApiKey(newKeyText)
-                        showAddKeySheet = false
+                        vm.addApiKey(newKeyText) {
+                            showAddKeySheet = false
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1311,7 +1346,12 @@ fun SettingsScreen(
 
     if (showAddModelSheet) {
         EMTModalBottomSheet(onDismissRequest = { showAddModelSheet = false }) {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Column(
+                Modifier
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) {
                 Text(
                     text = "Gemini Modeli Ekle",
                     color = c.text,
@@ -1335,10 +1375,12 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(16.dp))
                 CompactPillButton(
-                    text = "Modeli Ekle",
+                    text = if (vm.formSaving) "Ekleniyor…" else "Modeli Ekle",
+                    enabled = newModelText.isNotBlank() && !vm.formSaving,
                     onClick = {
-                        vm.addModel(newModelText)
-                        showAddModelSheet = false
+                        vm.addModel(newModelText) {
+                            showAddModelSheet = false
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )

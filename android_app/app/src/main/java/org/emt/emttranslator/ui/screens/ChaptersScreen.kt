@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -100,83 +101,16 @@ fun ChaptersScreen(
             subtitle = vm.tocArcTitle,
             onOpenSettings = onOpenSettings,
             trailing = {
-                Row(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(17.dp))
-                        .background(c.surface)
-                        .border(1.dp, c.divider, RoundedCornerShape(17.dp))
-                        .clickable { showSelectorSheet = true }
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${if (vm.tocSource == "wct") "WCT" else "Syosetu"} · Arc ${vm.tocArc}",
-                        color = c.text,
-                        fontFamily = PlusJakartaSans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = "Kaynak ve Arc seç",
-                        tint = c.textSub,
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-                if (vm.tocUntranslatedTitles > 0) {
-                    IconButton(
-                        enabled = !vm.tocTranslatingTitles,
-                        onClick = { vm.translateTocTitles() },
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        if (vm.tocTranslatingTitles) {
-                            CircularProgressIndicator(
-                                color = c.accent,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.GTranslate,
-                                contentDescription = "Eksik başlıkları Türkçeye çevir",
-                                tint = c.accent,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
-                IconButton(
-                    enabled = !vm.tocFetchingWeb,
-                    onClick = { vm.fetchTocFromWeb() },
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    if (vm.tocFetchingWeb) {
-                        CircularProgressIndicator(
-                            color = c.accent,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = "Listeyi yenile",
-                            tint = c.textSub,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
                 Box {
                     IconButton(
                         onClick = { showOverflowMenu = true },
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.MoreVert,
                             contentDescription = "Başlık seçenekleri",
                             tint = c.textSub,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     DropdownMenu(
@@ -219,11 +153,117 @@ fun ChaptersScreen(
             },
         )
 
-        // Single-row search (with clear X) + Sona ↓ / Başa ↑ toggle
+        // Compact control row below top bar so "Bölümler" and Arc title never truncate
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(end = 20.dp, top = 2.dp, bottom = 4.dp),
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.divider, RoundedCornerShape(18.dp))
+                    .clickable { showSelectorSheet = true }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${if (vm.tocSource == "wct") "WCT" else "Syosetu"} · Arc ${vm.tocArc}",
+                    color = c.text,
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Kaynak ve Arc seç",
+                    tint = c.textSub,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (vm.tocUntranslatedTitles > 0) {
+                    val canTranslateTitles = !vm.tocTranslatingTitles && !vm.progress.isRunning
+                    Row(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (canTranslateTitles) c.accentSoft else c.surfaceAlt)
+                            .clickable(enabled = canTranslateTitles) { vm.translateTocTitles() }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (vm.tocTranslatingTitles) {
+                            CircularProgressIndicator(
+                                color = c.accentSoftOn,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.GTranslate,
+                                contentDescription = "Eksik başlıkları Türkçeye çevir",
+                                tint = if (canTranslateTitles) c.accentSoftOn else c.textMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (vm.tocTranslatingTitles) "Çevriliyor…" else "Başlık (${vm.tocUntranslatedTitles})",
+                            color = if (canTranslateTitles) c.accentSoftOn else c.textMuted,
+                            fontFamily = PlusJakartaSans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                IconButton(
+                    enabled = !vm.tocFetchingWeb,
+                    onClick = { vm.fetchTocFromWeb() },
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(19.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.divider, RoundedCornerShape(19.dp)),
+                ) {
+                    if (vm.tocFetchingWeb) {
+                        CircularProgressIndicator(
+                            color = c.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "Listeyi yenile",
+                            tint = c.textSub,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Single-row search (with clear X) + Sona ↓ / Başa ↑ toggle
+        val canScroll = vm.tocItems.isNotEmpty()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 2.dp)
+                .padding(bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -231,15 +271,16 @@ fun ChaptersScreen(
                 query = vm.tocQuery,
                 onQueryChange = { vm.setTocSearchQuery(it) },
                 placeholder = "Bölüm veya başlık ara…",
+                horizontalPadding = 0.dp,
                 modifier = Modifier.weight(1f),
             )
             Row(
                 modifier = Modifier
                     .height(40.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(c.surface)
+                    .background(if (canScroll) c.surface else c.surfaceAlt.copy(alpha = 0.5f))
                     .border(1.dp, c.divider, RoundedCornerShape(12.dp))
-                    .clickable(enabled = vm.tocItems.isNotEmpty()) {
+                    .clickable(enabled = canScroll) {
                         scope.launch {
                             val target = if (nearBottom) 0 else (vm.tocItems.size - 1).coerceAtLeast(0)
                             listState.animateScrollToItem(target)
@@ -250,7 +291,7 @@ fun ChaptersScreen(
             ) {
                 Text(
                     text = if (nearBottom) "Başa" else "Sona",
-                    color = c.textSub,
+                    color = if (canScroll) c.textSub else c.textMuted.copy(alpha = 0.45f),
                     fontFamily = PlusJakartaSans,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
@@ -259,7 +300,7 @@ fun ChaptersScreen(
                 Icon(
                     imageVector = if (nearBottom) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward,
                     contentDescription = if (nearBottom) "Başa git" else "Sona git",
-                    tint = c.textSub,
+                    tint = if (canScroll) c.textSub else c.textMuted.copy(alpha = 0.45f),
                     modifier = Modifier.size(14.dp),
                 )
             }
@@ -347,7 +388,7 @@ fun ChaptersScreen(
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.width(46.dp)) {
+                        Column(modifier = Modifier.widthIn(min = 46.dp).padding(end = 8.dp)) {
                             Text(
                                 text = item.chapterKey,
                                 color = if (item.status == "completed") c.accent else c.textMuted,
@@ -424,6 +465,7 @@ fun ChaptersScreen(
                                     text = "Devam Et",
                                     filled = true,
                                     tonal = true,
+                                    enabled = !vm.progress.isRunning,
                                     onClick = { onStartChapterQuick(vm.tocSource, vm.tocArc, item.chapterKey) },
                                 )
                             }
@@ -432,6 +474,7 @@ fun ChaptersScreen(
                                     text = "Çevir",
                                     filled = true,
                                     tonal = true,
+                                    enabled = !vm.progress.isRunning,
                                     onClick = { onStartChapterQuick(vm.tocSource, vm.tocArc, item.chapterKey) },
                                 )
                             }
@@ -525,6 +568,7 @@ fun ChaptersScreen(
                             text = if (item.status == "partial") "Devam Et" else "Çeviriyi Başlat",
                             icon = Icons.Outlined.PlayArrow,
                             filled = true,
+                            enabled = !vm.progress.isRunning,
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 detailChapter = null

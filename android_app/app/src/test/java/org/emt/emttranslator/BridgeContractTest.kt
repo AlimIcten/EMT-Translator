@@ -57,6 +57,25 @@ class BridgeContractTest {
         assertEquals("0", resEmpty.chapterKey)
         assertNull(resEmpty.lastCompletedArc)
         assertNull(resEmpty.lastCompletedKey)
+
+        val completed = JSONObject(
+            """
+            {
+              "source": "syosetu",
+              "arc": 10,
+              "chapter_key": "",
+              "has_history": true,
+              "last_completed_arc": 10,
+              "last_completed_key": "50",
+              "resume_incomplete": false,
+              "all_catalog_completed": true,
+              "reason": "Arc 10 fihristi tamamlandı"
+            }
+            """.trimIndent(),
+        )
+        val resCompleted = BridgeParser.parseResume(completed)
+        assertTrue(resCompleted.allCatalogCompleted)
+        assertEquals("", resCompleted.chapterKey)
     }
 
     @Test

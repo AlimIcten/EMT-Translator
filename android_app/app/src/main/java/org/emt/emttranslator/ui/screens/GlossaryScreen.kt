@@ -37,6 +37,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -77,6 +78,8 @@ fun GlossaryScreen(
     var deleteConfirmItem by remember { mutableStateOf<GlossaryEntryItem?>(null) }
     var editSrc by remember { mutableStateOf("") }
     var editTr by remember { mutableStateOf("") }
+    var editOriginalSrc by remember { mutableStateOf("") }
+    var editIsBase by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         EMTTopBar(
@@ -91,6 +94,8 @@ fun GlossaryScreen(
                     onClick = {
                         editSrc = ""
                         editTr = ""
+                        editOriginalSrc = ""
+                        editIsBase = false
                         showAddSheet = true
                     },
                 )
@@ -299,18 +304,57 @@ fun GlossaryScreen(
         }
         ThinDivider()
 
+        if (vm.glossaryAuditing) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface)
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "Özel terimler denetleniyor…",
+                    color = c.accent,
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(5.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    color = c.accent,
+                    trackColor = c.divider,
+                )
+            }
+            ThinDivider()
+        }
+
         if (vm.glossaryLoading && vm.glossaryItems.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp)
             }
         } else if (vm.glossaryItems.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "Eşleşen terim bulunamadı",
-                    color = c.textSub,
-                    fontFamily = PlusJakartaSans,
-                    fontSize = 14.sp,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val hasFilter = vm.glossaryQuery.isNotBlank() || vm.glossaryFilter != "all" || vm.glossaryCategory != "all"
+                    Text(
+                        text = "Eşleşen terim bulunamadı",
+                        color = c.textSub,
+                        fontFamily = PlusJakartaSans,
+                        fontSize = 14.sp,
+                    )
+                    if (hasFilter) {
+                        Spacer(Modifier.height(12.dp))
+                        CompactPillButton(
+                            text = "Filtreyi Temizle",
+                            filled = false,
+                            onClick = {
+                                vm.setGlossarySearchQuery("")
+                                vm.setGlossaryFilterMode("all")
+                                vm.setGlossaryCategoryFilter("all")
+                            },
+                        )
+                    }
+                }
             }
         } else {
             LazyColumn(
@@ -324,6 +368,8 @@ fun GlossaryScreen(
                             .clickable {
                                 editSrc = item.src
                                 editTr = item.tr
+                                editOriginalSrc = if (item.isCustom) item.src else ""
+                                editIsBase = !item.isCustom
                                 showAddSheet = true
                             }
                             .padding(horizontal = 20.dp, vertical = 12.dp),
@@ -424,6 +470,15 @@ fun GlossaryScreen(
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
                 )
+                if (editIsBase) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Temel sözlük terimi: değişiklik yaparsanız özel karşılık olarak kaydedilir.",
+                        color = c.textSub,
+                        fontFamily = PlusJakartaSans,
+                        fontSize = 12.sp,
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 val tfColors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = c.text,
@@ -453,10 +508,12 @@ fun GlossaryScreen(
                 )
                 Spacer(Modifier.height(16.dp))
                 CompactPillButton(
-                    text = "Kaydet",
+                    text = if (vm.formSaving) "Kaydediliyor…" else "Kaydet",
+                    enabled = editSrc.isNotBlank() && editTr.isNotBlank() && !vm.formSaving,
                     onClick = {
-                        vm.upsertGlossaryTerm(editSrc, editTr)
-                        showAddSheet = false
+                        vm.upsertGlossaryTerm(editSrc, editTr, previousSrc = editOriginalSrc) {
+                            showAddSheet = false
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )

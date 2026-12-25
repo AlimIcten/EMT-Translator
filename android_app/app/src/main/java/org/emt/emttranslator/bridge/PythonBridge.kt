@@ -164,8 +164,12 @@ class PythonBridge(
         category: String = "",
     ): JSONObject = callJson("get_glossary_entries", filterMode, query, limit, offset, category)
 
-    suspend fun upsertGlossaryTerm(src: String, tr: String, category: String = "terms"): JSONObject =
-        callJson("upsert_glossary_term", src, tr, category)
+    suspend fun upsertGlossaryTerm(
+        src: String,
+        tr: String,
+        category: String = "terms",
+        previousSrc: String = "",
+    ): JSONObject = callJson("upsert_glossary_term", src, tr, category, previousSrc)
 
     suspend fun deleteGlossaryTerm(src: String): JSONObject =
         callJson("delete_glossary_term", src)

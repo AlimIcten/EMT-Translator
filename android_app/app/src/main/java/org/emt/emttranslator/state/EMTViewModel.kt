@@ -196,7 +196,17 @@ class EMTViewModel(
         private set
     var updateDownloadDetail by mutableStateOf("")
         private set
-    var backupBusy by mutableStateOf(false)
+    var exportingEpub by mutableStateOf(false)
+        private set
+    var galleryImageBusy by mutableStateOf(false)
+        private set
+    var creatingBackup by mutableStateOf(false)
+        private set
+    var restoringBackup by mutableStateOf(false)
+        private set
+    val backupBusy: Boolean
+        get() = creatingBackup || restoringBackup
+    var formSaving by mutableStateOf(false)
         private set
     var diagnosticsBusy by mutableStateOf(false)
         private set
@@ -208,6 +218,7 @@ class EMTViewModel(
     private var sourceJob: Job? = null
     private var readerJob: Job? = null
     private var galleryJob: Job? = null
+    private var saveModelsJob: Job? = null
     private var fgServiceToken: String? = null
     private var lastFgNotifyMs: Long = 0L
     private var tocLoadedOnce = false
@@ -279,7 +290,7 @@ class EMTViewModel(
             }
             attachRes.optJSONObject("progress")?.let { progress = parseProgress(it) }
             if (rangeInput.isBlank() || rangeInput == cachedResume.chapterKey) {
-                rangeInput = resume.chapterKey
+                rangeInput = if (resume.allCatalogCompleted) "" else resume.chapterKey
             }
             isBootstrapped = true
             val updateHours = res.optInt("update_check_interval_hours", 0)
@@ -425,12 +436,16 @@ class EMTViewModel(
         }
     }
 
-    fun startTranslation(source: String = selectedSource, arc: Int = selectedArc, range: String = rangeInput) {
+    fun startTranslation(source: String = selectedSource, arc: Int = selectedArc, range: String = rangeInput): Boolean {
         if (progress.isRunning) {
             emitToast("Zaten aktif bir çeviri işi var.")
-            return
+            return false
         }
-        val cleanRange = range.trim().ifEmpty { resume.chapterKey }
+        val cleanRange = range.trim()
+        if (cleanRange.isEmpty()) {
+            emitToast("Lütfen çevrilecek bölüm veya aralık girin.")
+            return false
+        }
         selectedSource = source
         selectedArc = arc
         rangeInput = cleanRange
@@ -470,6 +485,7 @@ class EMTViewModel(
                 emitToast(res.optString("error", "Çeviri başlatılamadı"))
             }
         }
+        return true
     }
 
     private fun handleTranslationEvent(ev: JSONObject) {
@@ -671,6 +687,10 @@ class EMTViewModel(
 
     fun translateTocTitles() {
         if (tocTranslatingTitles) return
+        if (progress.isRunning) {
+            emitToast("Aktif çeviri sürerken bölüm başlıkları çevrilemez.")
+            return
+        }
         tocTranslatingTitles = true
         viewModelScope.launch {
             val res = bridge.translateTocTitles(tocSource, tocArc)
@@ -966,15 +986,21 @@ class EMTViewModel(
         force: Boolean = false,
         onReady: (String) -> Unit = {},
     ) {
+        if (exportingEpub) return
+        exportingEpub = true
         viewModelScope.launch {
-            val res = bridge.exportEpub(chapterId, force = force)
-            if (res.optBoolean("ok", false)) {
-                val path = res.optString("epub_path", "")
-                if (!silent) emitToast(if (force) "EPUB güncellendi" else "EPUB hazır")
-                refreshLibrary()
-                if (path.isNotBlank()) onReady(path)
-            } else {
-                emitToast(res.optString("error", "EPUB oluşturulamadı"))
+            try {
+                val res = bridge.exportEpub(chapterId, force = force)
+                if (res.optBoolean("ok", false)) {
+                    val path = res.optString("epub_path", "")
+                    if (!silent) emitToast(if (force) "EPUB güncellendi" else "EPUB hazır")
+                    refreshLibrary()
+                    if (path.isNotBlank()) onReady(path)
+                } else {
+                    emitToast(res.optString("error", "EPUB oluşturulamadı"))
+                }
+            } finally {
+                exportingEpub = false
             }
         }
     }
@@ -1107,14 +1133,20 @@ class EMTViewModel(
             onReady(item.fullPath)
             return
         }
+        if (galleryImageBusy) return
+        galleryImageBusy = true
         viewModelScope.launch {
-            val url = item.fullUrl.ifBlank { item.thumbUrl }
-            val res = bridge.ensureGalleryImage(url, "full")
-            val path = res.optString("path", "")
-            if (res.optBoolean("ok", false) && path.isNotBlank()) {
-                onReady(path)
-            } else {
-                emitToast(res.optString("error", "Görsel indirilemedi"))
+            try {
+                val url = item.fullUrl.ifBlank { item.thumbUrl }
+                val res = bridge.ensureGalleryImage(url, "full")
+                val path = res.optString("path", "")
+                if (res.optBoolean("ok", false) && path.isNotBlank()) {
+                    onReady(path)
+                } else {
+                    emitToast(res.optString("error", "Görsel indirilemedi"))
+                }
+            } finally {
+                galleryImageBusy = false
             }
         }
     }
@@ -1240,14 +1272,29 @@ class EMTViewModel(
         }
     }
 
-    fun upsertGlossaryTerm(src: String, tr: String) {
+    fun upsertGlossaryTerm(
+        src: String,
+        tr: String,
+        previousSrc: String = "",
+        onSuccess: () -> Unit = {},
+    ) {
+        if (formSaving) return
+        formSaving = true
         viewModelScope.launch {
-            val res = bridge.upsertGlossaryTerm(src, tr)
-            if (res.optBoolean("ok", false)) {
-                emitToast("Terim kaydedildi")
-                refreshGlossary()
-            } else {
-                emitToast(res.optString("error", "Terim kaydedilemedi"))
+            try {
+                val res = bridge.upsertGlossaryTerm(src, tr, previousSrc = previousSrc)
+                if (res.optBoolean("ok", false)) {
+                    emitToast(
+                        if (res.optBoolean("unchanged", false)) "Terim zaten temel sözlükte mevcut"
+                        else "Terim kaydedildi",
+                    )
+                    refreshGlossary()
+                    onSuccess()
+                } else {
+                    emitToast(res.optString("error", "Terim kaydedilemedi"))
+                }
+            } finally {
+                formSaving = false
             }
         }
     }
@@ -1432,14 +1479,21 @@ class EMTViewModel(
         }
     }
 
-    fun addApiKey(key: String) {
+    fun addApiKey(key: String, onSuccess: () -> Unit = {}) {
+        if (formSaving) return
+        formSaving = true
         viewModelScope.launch {
-            val res = bridge.addApiKey(key)
-            if (res.optBoolean("ok", false)) {
-                applySettingsSnapshot(res)
-                emitToast("API anahtarı güvenli depoya kaydedildi")
-            } else {
-                emitToast(res.optString("error", "Anahtar eklenemedi"))
+            try {
+                val res = bridge.addApiKey(key)
+                if (res.optBoolean("ok", false)) {
+                    applySettingsSnapshot(res)
+                    emitToast("API anahtarı güvenli depoya kaydedildi")
+                    onSuccess()
+                } else {
+                    emitToast(res.optString("error", "Anahtar eklenemedi"))
+                }
+            } finally {
+                formSaving = false
             }
         }
     }
@@ -1655,21 +1709,23 @@ class EMTViewModel(
             emitToast("Çeviri sürerken model sırası değiştirilemez.")
             return
         }
-        val prev = settings.models
-        val list = prev.toMutableList()
+        val list = settings.models.toMutableList()
         val target = index + delta
         if (index !in list.indices || target !in list.indices) return
         val item = list.removeAt(index)
         list.add(target, item)
         settings = settings.copy(models = list)
-        viewModelScope.launch {
-            val res = bridge.saveModels(list)
+        saveModelsJob?.cancel()
+        saveModelsJob = viewModelScope.launch {
+            delay(120)
+            val snapshot = settings.models
+            val res = bridge.saveModels(snapshot)
             if (!res.optBoolean("ok", false)) {
-                settings = settings.copy(models = prev)
                 emitToast(res.optString("error", "Model sırası kaydedilemedi"))
+                loadSettings()
             } else {
                 modelMode = res.optString("model_mode", "custom")
-                syncIdleActiveModel(list)
+                syncIdleActiveModel(snapshot)
                 settings = settings.copy(
                     modelMode = modelMode,
                     modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
@@ -1679,26 +1735,33 @@ class EMTViewModel(
         }
     }
 
-    fun addModel(modelName: String) {
+    fun addModel(modelName: String, onSuccess: () -> Unit = {}) {
         if (progress.isRunning) {
             emitToast("Çeviri sürerken model eklenemez.")
             return
         }
+        if (formSaving) return
+        formSaving = true
         viewModelScope.launch {
-            val res = bridge.addModel(modelName)
-            if (res.optBoolean("ok", false)) {
-                modelMode = res.optString("model_mode", "custom")
-                val updatedModels = parseStringList(res.optJSONArray("models"))
-                syncIdleActiveModel(updatedModels)
-                settings = settings.copy(
-                    models = updatedModels,
-                    modelMode = modelMode,
-                    modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
-                    modelRpms = parseModelRpms(res.optJSONObject("model_rpms")),
-                )
-                emitToast("Model eklendi: ${modelName.trim()}")
-            } else {
-                emitToast(res.optString("error", "Model eklenemedi"))
+            try {
+                val res = bridge.addModel(modelName)
+                if (res.optBoolean("ok", false)) {
+                    modelMode = res.optString("model_mode", "custom")
+                    val updatedModels = parseStringList(res.optJSONArray("models"))
+                    syncIdleActiveModel(updatedModels)
+                    settings = settings.copy(
+                        models = updatedModels,
+                        modelMode = modelMode,
+                        modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
+                        modelRpms = parseModelRpms(res.optJSONObject("model_rpms")),
+                    )
+                    emitToast("Model eklendi: ${modelName.trim()}")
+                    onSuccess()
+                } else {
+                    emitToast(res.optString("error", "Model eklenemedi"))
+                }
+            } finally {
+                formSaving = false
             }
         }
     }
@@ -1841,20 +1904,23 @@ class EMTViewModel(
 
     fun exportBackup(includeEpubs: Boolean = false, onReady: (String, Int) -> Unit) {
         if (backupBusy) return
-        backupBusy = true
+        creatingBackup = true
         viewModelScope.launch {
-            val res = bridge.createBackupArchive(includeEpubs)
-            backupBusy = false
-            if (res.optBoolean("ok", false)) {
-                val path = res.optString("path", "")
-                val count = res.optInt("file_count", 0)
-                if (path.isNotBlank()) {
-                    onReady(path, count)
+            try {
+                val res = bridge.createBackupArchive(includeEpubs)
+                if (res.optBoolean("ok", false)) {
+                    val path = res.optString("path", "")
+                    val count = res.optInt("file_count", 0)
+                    if (path.isNotBlank()) {
+                        onReady(path, count)
+                    } else {
+                        emitToast("Yedek dosyası oluşturulamadı.")
+                    }
                 } else {
-                    emitToast("Yedek dosyası oluşturulamadı.")
+                    emitToast(res.optString("error", "Yedekleme başarısız"))
                 }
-            } else {
-                emitToast(res.optString("error", "Yedekleme başarısız"))
+            } finally {
+                creatingBackup = false
             }
         }
     }
@@ -1864,24 +1930,55 @@ class EMTViewModel(
             onFinished()
             return
         }
-        backupBusy = true
+        restoringBackup = true
         viewModelScope.launch {
             try {
                 val res = bridge.restoreBackupArchive(zipPath)
                 if (res.optBoolean("ok", false)) {
                     val restoredFiles = res.optInt("restored_files", 0)
                     val restoredCh = res.optInt("restored_checkpoints", 0)
-                    emitToast("Yedek geri yüklendi ($restoredFiles dosya · $restoredCh bölüm)")
+                    val boot = bridge.getBootstrapState()
+                    if (boot.optBoolean("ok", false)) {
+                        themeId = boot.optString("ui_theme", themeId).ifBlank { "emilia" }
+                        readerThemeId = boot.optString("ui_reader_theme", readerThemeId).ifBlank { "same" }
+                        readerFontSize = boot.optInt("ui_reader_font_size", readerFontSize)
+                        modelMode = boot.optString("model_mode", modelMode).ifBlank { "quality" }
+                        selectedSource = boot.optString("selected_source", selectedSource)
+                        selectedArc = boot.optInt("selected_arc", selectedArc)
+                        tocSource = boot.optString("ui_toc_source", selectedSource)
+                        tocArc = boot.optInt("ui_toc_arc", selectedArc)
+                        tocFilter = boot.optString("ui_toc_filter", "all")
+                        libraryFilter = boot.optString("ui_library_filter", "all")
+                        galleryArc = boot.optInt("ui_gallery_arc", galleryArc)
+                        galleryVolume = boot.optInt("ui_gallery_volume", 0)
+                        availableArcs = parseIntList(boot.optJSONArray("available_arcs"), availableArcs)
+                        tocAvailableArcs = availableArcs
+                        boot.optJSONObject("resume")?.let {
+                            resume = parseResume(it)
+                            app.cacheUiPrefs(
+                                themeId = themeId,
+                                readerThemeId = readerThemeId,
+                                resume = resume,
+                            )
+                            rangeInput = if (resume.allCatalogCompleted) "" else resume.chapterKey
+                        }
+                        val updateHours = boot.optInt("update_check_interval_hours", 0)
+                        try {
+                            UpdateCheckJobService.schedule(app, updateHours.toLong() * 3600_000L)
+                        } catch (_: Exception) {
+                        }
+                    }
                     loadSettings()
-                    refreshResume()
                     refreshLibrary()
                     refreshTocList()
                     refreshGlossary()
+                    loadGallery(galleryArc, galleryVolume, persist = false)
+                    emitToast("Yedek geri yüklendi ($restoredFiles dosya · $restoredCh bölüm)")
                 } else {
                     emitToast(res.optString("error", "Yedek geri yüklenemedi"))
                 }
             } finally {
-                backupBusy = false
+                restoringBackup = false
                 onFinished()
             }
         }

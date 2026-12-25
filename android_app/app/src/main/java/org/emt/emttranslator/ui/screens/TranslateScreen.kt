@@ -78,6 +78,7 @@ fun TranslateScreen(
     var showArcSheet by remember { mutableStateOf(false) }
     var showLogsSheet by remember { mutableStateOf(false) }
     var showToolsMenu by remember { mutableStateOf(false) }
+    var showModelModeSheet by remember { mutableStateOf(false) }
     var confirmResetMode by remember { mutableStateOf<String?>(null) } // "range" or "all"
 
     Column(
@@ -147,7 +148,7 @@ fun TranslateScreen(
                 )
                 Text(
                     text = "Ayarlar ›",
-                    color = c.accent,
+                    color = c.accentSoftOn,
                     fontFamily = PlusJakartaSans,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
@@ -343,7 +344,7 @@ fun TranslateScreen(
                     if (vm.rangeInput.isNotEmpty() && !vm.progress.isRunning) {
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
                                 .clickable { vm.rangeInput = "" },
                             contentAlignment = Alignment.Center,
@@ -416,6 +417,7 @@ fun TranslateScreen(
                     if (vm.progress.activeModel.isNotBlank()) {
                         Box(
                             modifier = Modifier
+                                .weight(1f, fill = false)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(c.surface)
                                 .border(1.dp, c.divider, RoundedCornerShape(8.dp))
@@ -437,14 +439,17 @@ fun TranslateScreen(
                         "custom" -> "Özel"
                         else -> "Zeki"
                     }
-                    Box(
+                    Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(c.accentSoft)
                             .clickable(enabled = !vm.progress.isRunning) {
-                                vm.changeModelMode(if (vm.modelMode == "quota") "quality" else "quota")
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                showModelModeSheet = true
                             }
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                            .padding(start = 7.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = modeShort,
@@ -453,6 +458,13 @@ fun TranslateScreen(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 10.sp,
                             maxLines = 1,
+                            softWrap = false,
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = "Model modu seç",
+                            tint = c.accentSoftOn,
+                            modifier = Modifier.size(12.dp),
                         )
                     }
                 }
@@ -544,6 +556,68 @@ fun TranslateScreen(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
+
+    if (showModelModeSheet) {
+        EMTModalBottomSheet(onDismissRequest = { showModelModeSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 18.dp),
+            ) {
+                Text(
+                    text = "Model Modu Seç",
+                    color = c.text,
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                )
+                ThinDivider()
+                val options = listOf(
+                    Triple("quality", "Zeki (Kalite)", "Zeki modelleri üstte tutar; model sırasını buna göre düzenler."),
+                    Triple("quota", "Yüksek Kota", "Hızlı ve yüksek kotalı lite modelleri üstte tutar."),
+                    Triple("custom", "Özel", "Ayarlar'da belirlediğiniz özel model öncelik sırasını korur."),
+                )
+                options.forEach { (id, title, desc) ->
+                    val active = vm.modelMode == id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showModelModeSheet = false
+                                if (id != vm.modelMode) {
+                                    vm.changeModelMode(id)
+                                }
+                            }
+                            .padding(horizontal = 20.dp, vertical = 13.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = title,
+                                color = if (active) c.accent else c.text,
+                                fontFamily = PlusJakartaSans,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = desc,
+                                color = c.textSub,
+                                fontFamily = PlusJakartaSans,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                        if (active) {
+                            Text("Seçili", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showArcSheet) {

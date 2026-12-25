@@ -64,7 +64,23 @@ class TranslationController:
                                  'Çeviri durduruldu; ilerleme kaydedildi.')
             self.log_callback('[Bilgi]: Çeviri kontrollü olarak durduruldu.')
         except Exception as exc:
-            self.status_callback(f'Hata: {exc}')
+            import re
+            import socket
+            from urllib import error as urllib_error
+            if isinstance(exc, (TimeoutError, socket.timeout)):
+                user_msg = 'Sunucu yanıt vermedi (zaman aşımı); ilerleme korundu.'
+            elif isinstance(exc, (urllib_error.URLError, socket.gaierror, ConnectionError)):
+                user_msg = 'İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin.'
+            else:
+                cleaned = re.sub(r'^\[[A-Z0-9_]+\]\s*', '', str(exc or '').strip()).strip()
+                low = cleaned.lower()
+                if any(tok in low for tok in ('<urlopen error', 'name or service not known', 'connection refused', 'network is unreachable')):
+                    user_msg = 'İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin.'
+                elif 'timed out' in low:
+                    user_msg = 'Sunucu yanıt vermedi (zaman aşımı); ilerleme korundu.'
+                else:
+                    user_msg = cleaned or 'Beklenmeyen çeviri hatası.'
+            self.status_callback(f'Hata: {user_msg}')
             self.log_callback(f'[Kritik Hata]: {exc}')
         finally:
             try:

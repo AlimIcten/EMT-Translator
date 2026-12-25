@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,15 +27,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -93,6 +99,7 @@ fun ReaderScreen(
         val lifecycleOwner = LocalLifecycleOwner.current
         var showThemeSheet by remember { mutableStateOf(false) }
         var showSpeakerMenuSheet by remember { mutableStateOf(false) }
+        var showReaderMenu by remember { mutableStateOf(false) }
         var editingSpeakerBlock by remember { mutableStateOf<ReaderBlock?>(null) }
         var speakerNameDraft by remember { mutableStateOf("") }
         var controlsVisible by remember { mutableStateOf(true) }
@@ -246,14 +253,14 @@ fun ReaderScreen(
                                 if (hasSpeaker) {
                                     Row(
                                         modifier = Modifier
-                                            .padding(bottom = 3.dp)
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .padding(bottom = 4.dp)
+                                            .clip(RoundedCornerShape(10.dp))
                                             .background(c.accentSoft)
                                             .clickable {
                                                 editingSpeakerBlock = block
                                                 speakerNameDraft = block.speaker
                                             }
-                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
@@ -371,58 +378,74 @@ fun ReaderScreen(
                                 )
                             }
                         }
-                        if (!state.isLoading && state.chapterId.isNotBlank()) {
-                            IconButton(
-                                enabled = !vm.taggingSpeakers,
-                                onClick = {
-                                    if (state.speakerCount > 0) {
-                                        showSpeakerMenuSheet = true
-                                    } else {
-                                        vm.tagSpeakersForChapter(state.chapterId, force = false)
-                                    }
-                                },
-                            ) {
+                        Spacer(Modifier.width(4.dp))
+                        Box {
+                            IconButton(onClick = { showReaderMenu = true }) {
                                 if (vm.taggingSpeakers) {
                                     CircularProgressIndicator(
                                         color = c.accent,
                                         strokeWidth = 2.dp,
-                                        modifier = Modifier.size(17.dp),
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 } else {
                                     Icon(
-                                        imageVector = Icons.Outlined.RecordVoiceOver,
-                                        contentDescription = "Konuşmacıları bul",
-                                        tint = if (state.speakerCount > 0 && state.showSpeakers) c.accent else c.textSub,
-                                        modifier = Modifier.size(19.dp),
+                                        imageVector = Icons.Outlined.MoreVert,
+                                        contentDescription = "Okuyucu seçenekleri",
+                                        tint = c.textSub,
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
-                            IconButton(
-                                onClick = {
-                                    if (state.epubPath.isNotBlank()) {
-                                        onOpenExternalFile(state.epubPath)
-                                    } else {
-                                        vm.exportChapterEpub(state.chapterId, silent = true) { path ->
-                                            onOpenExternalFile(path)
-                                        }
-                                    }
-                                },
+                            DropdownMenu(
+                                expanded = showReaderMenu,
+                                onDismissRequest = { showReaderMenu = false },
+                                containerColor = c.surface,
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                                    contentDescription = "Harici EPUB okuyucu",
-                                    tint = c.textSub,
-                                    modifier = Modifier.size(19.dp),
+                                if (!state.isLoading && state.chapterId.isNotBlank()) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (state.speakerCount > 0) "Konuşmacılar (${state.speakerCount})" else "Konuşmacıları Bul",
+                                                color = c.text,
+                                                fontFamily = PlusJakartaSans,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.RecordVoiceOver, contentDescription = null, tint = if (state.speakerCount > 0 && state.showSpeakers) c.accent else c.textSub, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            showReaderMenu = false
+                                            showSpeakerMenuSheet = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Harici EPUB Okuyucuda Aç", color = c.text, fontFamily = PlusJakartaSans) },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, tint = c.textSub, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            showReaderMenu = false
+                                            if (state.epubPath.isNotBlank()) {
+                                                onOpenExternalFile(state.epubPath)
+                                            } else {
+                                                vm.exportChapterEpub(state.chapterId, silent = true) { path ->
+                                                    onOpenExternalFile(path)
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Okuyucu Teması", color = c.text, fontFamily = PlusJakartaSans) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Palette, contentDescription = null, tint = c.textSub, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        showReaderMenu = false
+                                        showThemeSheet = true
+                                    },
                                 )
                             }
-                        }
-                        IconButton(onClick = { showThemeSheet = true }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Palette,
-                                contentDescription = "Okuyucu teması",
-                                tint = c.textSub,
-                                modifier = Modifier.size(20.dp),
-                            )
                         }
                     }
                     ThinDivider()
@@ -430,6 +453,7 @@ fun ReaderScreen(
             }
 
             // Toggleable Floating Bottom Dock (hidden during loading or when user taps text)
+            val bothNavVisible = state.prevChapterId.isNotBlank() && state.nextChapterId.isNotBlank()
             AnimatedVisibility(
                 visible = controlsVisible && !state.isLoading,
                 enter = fadeIn() + slideInVertically { it },
@@ -439,14 +463,14 @@ fun ReaderScreen(
                 Row(
                     modifier = Modifier
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .padding(horizontal = 12.dp, vertical = 14.dp)
                         .shadow(12.dp, RoundedCornerShape(26.dp), ambientColor = Color.Black.copy(alpha = 0.28f))
                         .clip(RoundedCornerShape(26.dp))
                         .background(c.pillBg)
                         .border(1.dp, c.pillBorder, RoundedCornerShape(26.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (bothNavVisible) 6.dp else 10.dp),
                 ) {
                     if (state.prevChapterId.isNotBlank()) {
                         Row(
@@ -469,6 +493,8 @@ fun ReaderScreen(
                                 fontFamily = PlusJakartaSans,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -489,11 +515,17 @@ fun ReaderScreen(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (state.isRead) "Okundu" else "Okundu işaretle",
+                            text = when {
+                                state.isRead -> "Okundu"
+                                bothNavVisible -> "İşaretle"
+                                else -> "Okundu işaretle"
+                            },
                             color = if (state.isRead) c.accentSoftOn else c.textSub,
                             fontFamily = PlusJakartaSans,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
 
@@ -503,6 +535,8 @@ fun ReaderScreen(
                         fontFamily = PlusJakartaSans,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
                     )
 
                     if (state.nextChapterId.isNotBlank()) {
@@ -519,6 +553,8 @@ fun ReaderScreen(
                                 fontFamily = PlusJakartaSans,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                             Spacer(Modifier.width(3.dp))
                             Icon(
@@ -542,44 +578,66 @@ fun ReaderScreen(
                         .padding(bottom = 10.dp),
                 ) {
                     Text(
-                        text = "Konuşmacı Etiketleri (${state.speakerCount})",
+                        text = if (state.speakerCount > 0) "Konuşmacı Etiketleri (${state.speakerCount})" else "Konuşmacı Tespiti",
                         color = c.text,
                         fontFamily = PlusJakartaSans,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
                     )
-                    Spacer(Modifier.height(12.dp))
-                    CompactPillButton(
-                        text = if (state.showSpeakers) "Konuşmacıları Gizle" else "Konuşmacıları Göster",
-                        filled = true,
-                        tonal = true,
-                        onClick = {
-                            showSpeakerMenuSheet = false
-                            vm.toggleReaderShowSpeakers()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    CompactPillButton(
-                        text = "Yeniden Tara (Zeki Model)",
-                        filled = false,
-                        enabled = !vm.taggingSpeakers,
-                        onClick = {
-                            showSpeakerMenuSheet = false
-                            vm.tagSpeakersForChapter(state.chapterId, force = true)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    CompactPillButton(
-                        text = "EPUB'ı Konuşmacılarla Güncelle",
-                        filled = false,
-                        onClick = {
-                            showSpeakerMenuSheet = false
-                            vm.exportChapterEpub(state.chapterId, silent = false, force = true)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (state.speakerCount == 0) {
+                        Text(
+                            text = "Bu bölümde henüz konuşmacı etiketi yok. Zeki modelle diyalog konuşmacılarını tarayabilirsiniz (ek API kotası kullanır).",
+                            color = c.textSub,
+                            fontFamily = PlusJakartaSans,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        CompactPillButton(
+                            text = if (vm.taggingSpeakers) "Taranıyor…" else "Konuşmacıları Tara (Zeki Model)",
+                            filled = true,
+                            enabled = !vm.taggingSpeakers && !vm.progress.isRunning,
+                            onClick = {
+                                showSpeakerMenuSheet = false
+                                vm.tagSpeakersForChapter(state.chapterId, force = false)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        CompactPillButton(
+                            text = if (state.showSpeakers) "Konuşmacıları Gizle" else "Konuşmacıları Göster",
+                            filled = true,
+                            tonal = true,
+                            onClick = {
+                                showSpeakerMenuSheet = false
+                                vm.toggleReaderShowSpeakers()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        CompactPillButton(
+                            text = if (vm.taggingSpeakers) "Taranıyor…" else "Yeniden Tara (Zeki Model)",
+                            filled = false,
+                            enabled = !vm.taggingSpeakers && !vm.progress.isRunning,
+                            onClick = {
+                                showSpeakerMenuSheet = false
+                                vm.tagSpeakersForChapter(state.chapterId, force = true)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        CompactPillButton(
+                            text = "EPUB'ı Konuşmacılarla Güncelle",
+                            filled = false,
+                            enabled = !vm.exportingEpub,
+                            onClick = {
+                                showSpeakerMenuSheet = false
+                                vm.exportChapterEpub(state.chapterId, silent = false, force = true)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }
@@ -589,6 +647,8 @@ fun ReaderScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .imePadding()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp, vertical = 12.dp)
                         .padding(bottom = 10.dp),
                 ) {
@@ -634,6 +694,7 @@ fun ReaderScreen(
                         CompactPillButton(
                             text = "Kaydet",
                             filled = true,
+                            enabled = speakerNameDraft.isNotBlank(),
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 val name = speakerNameDraft.trim()
