@@ -13,7 +13,7 @@ from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 from threading import Event
-from typing import Any as APIKeyConfig, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Any as APIKeyConfig, Callable, Dict, List, Optional, Set, Tuple
 
 from .api_manager import APIKeyManager
 from .config import Config, get_config
