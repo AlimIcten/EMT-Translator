@@ -103,7 +103,6 @@ fun SettingsScreen(
     var showReaderThemeSheet by remember { mutableStateOf(false) }
     var showProviderSheet by remember { mutableStateOf(false) }
     var showIntervalSheet by remember { mutableStateOf(false) }
-    var customUrlDraft by remember(st.customApiBaseUrl) { mutableStateOf(st.customApiBaseUrl) }
     var showAddKeySheet by remember { mutableStateOf(false) }
     var showKeyHelpSheet by remember { mutableStateOf(false) }
     var showAddModelSheet by remember { mutableStateOf(false) }
@@ -250,28 +249,6 @@ fun SettingsScreen(
                     Text(sub, color = c.accent, fontWeight = FontWeight.Medium, fontSize = 12.sp)
                 }
                 Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Sağlayıcı seç", tint = c.textMuted, modifier = Modifier.size(18.dp))
-            }
-            if (st.aiProvider == "custom") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = customUrlDraft,
-                        onValueChange = { customUrlDraft = it },
-                        label = { Text("OpenAI-Uyumlu Base URL (ör. https://api.ornek.com/v1)") },
-                        singleLine = true,
-                        colors = tfColors,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    CompactPillButton(
-                        text = "Özel URL'yi Kaydet",
-                        filled = false,
-                        onClick = { vm.setCustomApiBaseUrl(customUrlDraft) },
-                    )
-                }
             }
             ThinDivider(Modifier.padding(top = 6.dp))
 
@@ -424,10 +401,14 @@ fun SettingsScreen(
                 }
             }
             Text(
-                text = when (st.modelMode) {
-                    "quota" -> "Yüksek kotalı lite modeller üstte; kota veya hata durumunda sıradakine geçilir."
-                    "custom" -> "Özel sıralama aktif; oklarla düzenleyebilir veya anahtarlar arası rotasyondan yararlanabilirsiniz."
-                    else -> "Zeki modeller üstte; birden fazla API anahtarınız varsa aynı zeki modelde sırayla rotasyon yapılır."
+                text = when (st.aiProvider) {
+                    "openrouter" -> "OpenRouter için varsayılan model yüklenmez; yalnızca kendi eklediğiniz modeller kullanılır."
+                    "deepseek" -> "DeepSeek için varsayılan model deepseek-flash olarak ayarlanmıştır."
+                    else -> when (st.modelMode) {
+                        "quota" -> "Yüksek kotalı lite modeller üstte; kota veya hata durumunda sıradakine geçilir."
+                        "custom" -> "Özel sıralama aktif; oklarla düzenleyebilir veya anahtarlar arası rotasyondan yararlanabilirsiniz."
+                        else -> "Zeki modeller üstte; birden fazla API anahtarınız varsa aynı zeki modelde sırayla rotasyon yapılır."
+                    }
                 },
                 color = c.textMuted,
                 fontSize = 11.sp,
@@ -435,77 +416,93 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
             )
 
-            // Model mode selector: Zeki (Kalite) / Yüksek Kota / Özel
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(
-                    "quality" to "Zeki (Kalite)",
-                    "quota" to "Yüksek Kota",
-                    "custom" to "Özel",
-                ).forEach { (key, lbl) ->
-                    val active = st.modelMode == key
+            if (st.aiProvider == "gemini") {
+                // Model mode selector: Zeki (Kalite) / Yüksek Kota / Özel
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        "quality" to "Zeki (Kalite)",
+                        "quota" to "Yüksek Kota",
+                        "custom" to "Özel",
+                    ).forEach { (key, lbl) ->
+                        val active = st.modelMode == key
+                        CompactPillButton(
+                            text = lbl,
+                            filled = active,
+                            tonal = active,
+                            enabled = !vm.progress.isRunning,
+                            onClick = { vm.changeModelMode(key) },
+                        )
+                    }
+                }
+
+                // Live model discovery + auto-update switch
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     CompactPillButton(
-                        text = lbl,
-                        filled = active,
-                        tonal = active,
-                        enabled = !vm.progress.isRunning,
-                        onClick = { vm.changeModelMode(key) },
+                        text = if (vm.discoveringModels) "Taranıyor…" else "Güncel Modelleri Tara",
+                        filled = false,
+                        enabled = !vm.discoveringModels && !vm.progress.isRunning,
+                        onClick = { vm.discoverModelsNow() },
+                    )
+                    if (vm.discoveringModels) {
+                        CircularProgressIndicator(
+                            color = c.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else if (st.modelsLastDiscoveredAt.isNotBlank()) {
+                        val datePart = st.modelsLastDiscoveredAt.take(10)
+                        Text(
+                            text = "Son: $datePart",
+                            color = c.textMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Modelleri otomatik güncelle", color = c.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text("7 günde bir aktif Gemini modellerini sessizce günceller", color = c.textMuted, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = st.autoUpdateModels,
+                        onCheckedChange = { vm.setAutoUpdateModels(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = c.accentOn,
+                            checkedTrackColor = c.accent,
+                        ),
                     )
                 }
             }
 
-            // Live model discovery + auto-update switch
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                CompactPillButton(
-                    text = if (vm.discoveringModels) "Taranıyor…" else "Güncel Modelleri Tara",
-                    filled = false,
-                    enabled = !vm.discoveringModels && !vm.progress.isRunning,
-                    onClick = { vm.discoverModelsNow() },
-                )
-                if (vm.discoveringModels) {
-                    CircularProgressIndicator(
-                        color = c.accent,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp),
-                    )
-                } else if (st.modelsLastDiscoveredAt.isNotBlank()) {
-                    val datePart = st.modelsLastDiscoveredAt.take(10)
-                    Text(
-                        text = "Son: $datePart",
-                        color = c.textMuted,
-                        fontSize = 11.sp,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text("Modelleri otomatik güncelle", color = c.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                    Text("7 günde bir aktif Gemini modellerini sessizce günceller", color = c.textMuted, fontSize = 11.sp)
-                }
-                Switch(
-                    checked = st.autoUpdateModels,
-                    onCheckedChange = { vm.setAutoUpdateModels(it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = c.accentOn,
-                        checkedTrackColor = c.accent,
-                    ),
+            if (st.models.isEmpty()) {
+                Text(
+                    text = if (st.aiProvider == "openrouter") {
+                        "Henüz model eklenmedi. 'Model Ekle' ile kullanmak istediğiniz model adını ekleyin (ör: deepseek/deepseek-chat)."
+                    } else {
+                        "Henüz model eklenmedi. 'Model Ekle' ile bir model ekleyin."
+                    },
+                    color = c.textMuted,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 )
             }
 
@@ -578,15 +575,16 @@ fun SettingsScreen(
                                 modifier = Modifier.size(17.dp),
                             )
                         }
+                        val canDeleteModel = (st.models.size > 1 || st.aiProvider == "openrouter") && !vm.progress.isRunning
                         IconButton(
                             onClick = { deleteModelConfirm = model },
-                            enabled = st.models.size > 1 && !vm.progress.isRunning,
+                            enabled = canDeleteModel,
                             modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
                                 Icons.Outlined.DeleteOutline,
                                 contentDescription = "Modeli sil",
-                                tint = if (st.models.size > 1 && !vm.progress.isRunning) c.danger else c.divider,
+                                tint = if (canDeleteModel) c.danger else c.divider,
                                 modifier = Modifier.size(17.dp),
                             )
                         }
@@ -1049,7 +1047,11 @@ fun SettingsScreen(
             title = { Text("Varsayılan Modellere Dönülsün mü?", fontFamily = PlusJakartaSans, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Özel model listeniz ve sıralamanız kaldırılıp varsayılan Gemini model öncelik listesi yüklenecek.",
+                    when (st.aiProvider) {
+                        "openrouter" -> "Eklediğiniz OpenRouter model listesi temizlenecek. Ardından 'Model Ekle' ile yeni modeller ekleyebilirsiniz."
+                        "deepseek" -> "Özel model listeniz kaldırılıp DeepSeek varsayılan modeli (deepseek-flash) yüklenecek."
+                        else -> "Özel model listeniz ve sıralamanız kaldırılıp varsayılan Gemini model öncelik listesi yüklenecek."
+                    },
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                 )
@@ -1270,8 +1272,14 @@ fun SettingsScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
             ) {
+                val activeProvOpt = st.providerOptions.firstOrNull { it.id == st.aiProvider }
+                val keyHintLabel = activeProvOpt?.keyHint ?: when (st.aiProvider) {
+                    "openrouter" -> "sk-or-..."
+                    "deepseek" -> "sk-..."
+                    else -> "AIza…"
+                }
                 Text(
-                    text = "Gemini API Anahtarı Ekle",
+                    text = "${st.aiProviderLabel} API Anahtarı Ekle",
                     color = c.text,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
@@ -1286,7 +1294,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = newKeyText,
                     onValueChange = { newKeyText = it },
-                    label = { Text("AIza…") },
+                    label = { Text(keyHintLabel) },
                     singleLine = false,
                     minLines = 1,
                     maxLines = 4,
@@ -1362,8 +1370,13 @@ fun SettingsScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
             ) {
+                val modelHint = when (st.aiProvider) {
+                    "openrouter" -> "Örn: deepseek/deepseek-chat"
+                    "deepseek" -> "Örn: deepseek-flash"
+                    else -> "Örn: gemini-2.5-flash"
+                }
                 Text(
-                    text = "Gemini Modeli Ekle",
+                    text = "${st.aiProviderLabel} Modeli Ekle",
                     color = c.text,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
@@ -1378,7 +1391,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = newModelText,
                     onValueChange = { newModelText = it },
-                    label = { Text("Örn: gemini-2.5-flash") },
+                    label = { Text(modelHint) },
                     singleLine = true,
                     colors = tfColors,
                     modifier = Modifier.fillMaxWidth(),
@@ -1425,10 +1438,6 @@ fun SettingsScreen(
                         org.emt.emttranslator.state.ProviderOption("gemini", "Google Gemini", "gemini", 5, "AIza...", "aistudio.google.com", true),
                         org.emt.emttranslator.state.ProviderOption("deepseek", "DeepSeek", "openai", 60, "sk-...", "platform.deepseek.com", true),
                         org.emt.emttranslator.state.ProviderOption("openrouter", "OpenRouter", "openai", 30, "sk-or-...", "openrouter.ai", true),
-                        org.emt.emttranslator.state.ProviderOption("openai", "OpenAI", "openai", 30, "sk-...", "platform.openai.com", true),
-                        org.emt.emttranslator.state.ProviderOption("groq", "Groq", "openai", 10, "gsk_...", "console.groq.com", false),
-                        org.emt.emttranslator.state.ProviderOption("cerebras", "Cerebras", "openai", 30, "csk-...", "cloud.cerebras.ai", false),
-                        org.emt.emttranslator.state.ProviderOption("custom", "Özel (OpenAI Uyumlu)", "openai", 30, "sk-...", "Özel URL", false),
                     )
                 }
                 opts.forEach { opt ->

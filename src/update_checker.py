@@ -19,6 +19,7 @@ from .scraper import (
     SyosetuScraper,
     WCTScraper,
     _fetch_url_sync,
+    _format_interlude_key,
     extract_syosetu_chapter_number,
     normalize_chapter_key,
 )
@@ -206,25 +207,41 @@ def _check_cancelled(cancel_event):
         raise TranslationCancelledError()
 
 
-def fetch_wct_latest_chapter_sync(arc_number: int, user_agent: str, cancel_event=None, log=None) -> str:
-    url = f"https://witchculttranslation.com/arc-{arc_number}/"
+def fetch_wct_latest_chapter_sync(
+    arc_number: int,
+    user_agent: str,
+    cancel_event=None,
+    log=None,
+    base_url: Optional[str] = None,
+) -> str:
+    resolved_base = (base_url or WCTScraper.DEFAULT_BASE_URL).rstrip("/")
+    from urllib.parse import urlsplit
+    is_legacy = (urlsplit(resolved_base).hostname or "").lower() == "witchculttranslation.com"
+    url = f"{resolved_base}/arc-{arc_number}/" if is_legacy else f"{resolved_base}/arc/arc-{arc_number}"
     _check_cancelled(cancel_event)
     try:
         html = _fetch_url_sync(url, user_agent, timeout=20.0)
         _check_cancelled(cancel_event)
         soup = BeautifulSoup(html, "html.parser")
-        content_div = soup.find("div", class_="entry-content")
+        toc_list = soup.find("ul", class_="toc-list")
+        content_div = toc_list or soup.find("div", class_="entry-content")
         if not content_div:
             return "0"
+        is_toc_list = toc_list is not None
+        if is_toc_list:
+            for badge in content_div.select("span.ai-tag"):
+                badge.decompose()
         last_main = 0
         sub_cnt = 0
         best_key = "0"
 
         for link in content_div.find_all("a", href=True):
             href = link["href"].strip().lower()
-            text = link.get_text(strip=True)
+            text = re.sub(r"\s+", " ", link.get_text("", strip=False)).strip()
             low_text = text.lower()
             if any(ext in href for ext in (".pdf", ".epub", "mega.nz", "drive.google", "#")):
+                continue
+            if is_toc_list and low_text.startswith("side story"):
                 continue
 
             cand_key = None
@@ -242,9 +259,12 @@ def fetch_wct_latest_chapter_sync(arc_number: int, user_agent: str, cancel_event
                     if not identity.suffix and identity.number > 0:
                         last_main = identity.number
                         sub_cnt = 0
-            elif any(k in low_text or k in href for k in ("interlude", "side-chapter", "extra", "epilogue")):
+            elif any(
+                k in low_text or k in href
+                for k in ("interlude", "prologue", "curtains close", "curtains-close", "side-chapter", "extra", "epilogue")
+            ):
                 if last_main > 0:
-                    cand_key = f"{last_main}.{5 + sub_cnt}"
+                    cand_key = _format_interlude_key(last_main, sub_cnt)
                     sub_cnt += 1
 
             if cand_key and 0 < ChapterKey.parse(cand_key).number < 500:

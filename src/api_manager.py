@@ -351,17 +351,26 @@ class APIKeyManager:
         is_fallback: bool = False,
         cancel_event: Optional[Event] = None,
         exclude_models: Optional[Set[str]] = None,
+        max_total_wait: Optional[float] = None,
     ) -> ModelConfig:
         """Model seçimini event loop'u bloklamadan ve iptal sinyaline duyarlı gerçekleştirir."""
+        waited = 0.0
         while True:
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError()
             try:
                 return self.get_next(is_fallback=is_fallback, exclude_models=exclude_models)
             except ModelCooldownError as exc:
-                wait_secs = min(exc.retry_after + 0.1, 65.0)
+                if max_total_wait is not None:
+                    remaining = max_total_wait - waited
+                    if remaining <= 0 or exc.retry_after > remaining:
+                        raise
+                    wait_secs = min(exc.retry_after + 0.1, remaining, 65.0)
+                else:
+                    wait_secs = min(exc.retry_after + 0.1, 65.0)
                 self.logger.info("Tüm modeller cooldown'da, %.1fs bekleniyor...", wait_secs)
                 await interruptible_sleep(wait_secs, cancel_event)
+                waited += wait_secs
                 self._refresh_cooldowns()
 
     def mark_rate_limited(self, config: Optional[ModelConfig] = None, cooldown: float = 60.0,

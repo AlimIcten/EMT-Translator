@@ -288,11 +288,27 @@ class APIKeyEntry:
     model_daily_limits: Dict[str, int] = field(default_factory=dict)
 
 
+DEFAULT_WCT_BASE_URL = "https://www.witchcult.cc"
+_LEGACY_WCT_HOSTS = frozenset({"witchculttranslation.com", "www.witchculttranslation.com"})
+
+
+def _normalize_wct_base_url(raw_url: Optional[str]) -> str:
+    """Eski kapanmış witchculttranslation.com adresini otomatik yeni witchcult.cc adresine geçirir."""
+    value = str(raw_url or "").strip().rstrip("/")
+    if not value:
+        return DEFAULT_WCT_BASE_URL
+    from urllib.parse import urlsplit
+    host = (urlsplit(value).hostname or "").lower()
+    if host in _LEGACY_WCT_HOSTS:
+        return DEFAULT_WCT_BASE_URL
+    return value
+
+
 @dataclass
 class SourceConfig:
     default_source: str = "wct"
     auto_fallback: bool = True
-    wct_base_url: str = "https://witchculttranslation.com"
+    wct_base_url: str = DEFAULT_WCT_BASE_URL
 
 
 @dataclass
@@ -332,9 +348,16 @@ def _load_saved_provider_models(internal_dir: Path, provider: str) -> Optional[L
         if not isinstance(raw, dict):
             return None
         items = raw.get(provider)
-        if not isinstance(items, list) or not items:
+        if not isinstance(items, list):
             return None
-        return model_list(items, f"provider_models.{provider}", allow_slash=(provider != "gemini"))
+        if not items:
+            return [] if provider == "openrouter" else None
+        return model_list(
+            items,
+            f"provider_models.{provider}",
+            allow_slash=(provider != "gemini"),
+            allow_empty=(provider == "openrouter"),
+        )
     except Exception:
         return None
 
@@ -393,14 +416,18 @@ class ConfigManager:
                 self.environment["GEMINI_API_KEYS"] = secret
             return
 
-        env_paths = [
-            self.internal_dir / ".env",
-            self.app_dir / ".env",
-            self.config_path.parent / ".env",
-            Path.cwd() / ".env",
-        ]
         if self.isolated_environment:
             env_paths = [self.internal_dir / ".env"]
+        else:
+            env_paths = [
+                self.internal_dir / ".env",
+                self.app_dir / ".env",
+                self.config_path.parent / ".env",
+            ]
+            try:
+                env_paths.append(Path.cwd() / ".env")
+            except OSError:
+                pass
         for path in env_paths:
             if path.exists():
                 if self.isolated_environment:
@@ -484,7 +511,11 @@ class ConfigManager:
         else:
             spec = get_provider_spec(active_provider)
             saved_prov_models = _load_saved_provider_models(self.internal_dir, active_provider)
-            default_models = list(saved_prov_models or spec.default_models)
+            default_models = (
+                list(saved_prov_models)
+                if saved_prov_models is not None
+                else list(spec.default_models)
+            )
             config.models = list(default_models)
 
             prov_keys: List[str] = []
@@ -511,7 +542,7 @@ class ConfigManager:
         config.source = SourceConfig(
             default_source=src_data.get("default_source", "wct"),
             auto_fallback=src_data.get("auto_fallback", True),
-            wct_base_url=src_data.get("wct_base_url", "https://witchculttranslation.com"),
+            wct_base_url=_normalize_wct_base_url(src_data.get("wct_base_url")),
         )
 
         # 3. Rate Limit (Önce kullanıcının arayüzden kaydettiği RPM ayarına bak)

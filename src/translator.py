@@ -25,6 +25,7 @@ from .exceptions import (
     APIPairUnavailableError,
     APITransportError,
     EmptyResponseError,
+    ModelCooldownError,
     RateLimitError,
     TranslationCancelledError,
     TranslationError,
@@ -360,6 +361,8 @@ KURALLAR:
         *,
         client: Optional[GeminiClient] = None,
         max_output_tokens: Optional[int] = None,
+        timeout: float = 90.0,
+        thinking_level_override: Optional[str] = None,
     ) -> Tuple[str, int]:
         """Gemini REST API'sine urllib üzerinden tüm modellerle %100 uyumlu asenkron istek gönderir."""
         cancel_event = combine_cancellation(self.default_cancel_event, cancel_event)
@@ -375,7 +378,8 @@ KURALLAR:
             "temperature": temperature,
             "maxOutputTokens": out_tokens,
         }
-        thinking_cfg = self._thinking_config(self.thinking_level)
+        effective_thinking = self.thinking_level if thinking_level_override is None else thinking_level_override
+        thinking_cfg = self._thinking_config(effective_thinking)
         if thinking_cfg is not None:
             gen_cfg["thinkingConfig"] = thinking_cfg
 
@@ -404,7 +408,7 @@ KURALLAR:
         active_client = self.client if client is None else client
         data = await active_client.generate(
             key_config, payload, cancel_event=cancel_event,
-            fallback_payload=fallback_payload)
+            timeout=timeout, fallback_payload=fallback_payload)
         return extract_text(data), response_tokens(data) or 0
 
     async def translate_title(
@@ -453,17 +457,25 @@ KURALLAR:
 
         title_mgr, title_client = self._smart_pair_and_client()
         max_attempts = max(6, max(len(title_mgr.model_configs), len(title_mgr.keys) * 2))
-        overload_budget = max(12, len({c.model_name for c in title_mgr.model_configs}) * 5)
+        overload_budget = max(6, len({c.model_name for c in title_mgr.model_configs}) * 2)
+        title_thinking = "off" if self.thinking_level == "off" else "minimal"
         overloads = 0
         failed_models = set()
         attempt = 0
         while attempt < max_attempts:
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError(message="Başlık çevirisi durduruldu")
-            key_cfg = await title_mgr.get_next_async(
-                is_fallback=(attempt > 0), cancel_event=cancel_event,
-                exclude_models=failed_models,
-            )
+            try:
+                key_cfg = await title_mgr.get_next_async(
+                    is_fallback=(attempt > 0), cancel_event=cancel_event,
+                    exclude_models=failed_models, max_total_wait=45.0,
+                )
+            except ModelCooldownError as exc:
+                self.logger.warning(
+                    "Başlık çevirisi için tüm zeki modeller yoğunluk beklemesinde (%.0fs); deneme sonlandırılıyor.",
+                    exc.retry_after,
+                )
+                break
             if key_cfg.model_name in failed_models:
                 failed_models.clear()
             delay = retry_delay(attempt)
@@ -475,6 +487,9 @@ KURALLAR:
                     temperature=0.2,
                     cancel_event=cancel_event,
                     client=title_client,
+                    max_output_tokens=512,
+                    timeout=30.0,
+                    thinking_level_override=title_thinking,
                 )
                 self.rate_limiter.report_success()
                 clean_title = translated.splitlines()[0].strip()

@@ -224,6 +224,11 @@ def build_smart_api_manager(
             )
     else:
         smart_models = [str(m).strip() for m in configured if str(m).strip()] or list(spec.default_models)
+        if not smart_models:
+            raise TranslationError(
+                "NO_MODEL",
+                f"{purpose} için Ayarlar'dan en az bir {spec.label} modeli ekleyin.",
+            )
 
     slots = [
         APIKeySlot(

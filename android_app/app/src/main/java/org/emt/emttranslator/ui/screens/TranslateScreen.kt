@@ -414,25 +414,28 @@ fun TranslateScreen(
                         fontSize = 11.sp,
                         letterSpacing = 1.sp,
                     )
-                    if (vm.progress.activeModel.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(c.surface)
-                                .border(1.dp, c.divider, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = vm.progress.activeModel,
-                                color = c.textSub,
-                                fontFamily = PlusJakartaSans,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                    val activeModelText = vm.progress.activeModel.ifBlank { "Model eklenmedi" }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.surface)
+                            .border(
+                                1.dp,
+                                if (vm.progress.activeModel.isBlank()) c.warning else c.divider,
+                                RoundedCornerShape(8.dp),
                             )
-                        }
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = activeModelText,
+                            color = if (vm.progress.activeModel.isBlank()) c.warning else c.textSub,
+                            fontFamily = PlusJakartaSans,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     val modeShort = when (vm.modelMode) {
                         "quota" -> "Kota"

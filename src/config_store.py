@@ -172,7 +172,12 @@ class ConfigStore:
         if pid == 'gemini':
             return self.save_user_models(models)
         try:
-            cleaned = model_list(models, f'provider_models.{pid}', allow_slash=True)
+            cleaned = model_list(
+                models,
+                f'provider_models.{pid}',
+                allow_slash=True,
+                allow_empty=(pid == 'openrouter'),
+            )
             with configuration_guard(self.directory), SettingsTransaction(
                 self.directory, [config.PROVIDER_MODELS_FILENAME], participant=self
             ):

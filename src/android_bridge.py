@@ -499,11 +499,18 @@ class EMTBridge:
                     code="secret_storage_error",
                 )
             keys = self._all_api_keys(cfg)
+            from .ai_providers import get_provider_spec
+            prov_spec = get_provider_spec(getattr(cfg, "provider", "gemini"))
             if not keys:
-                return _json_err("Önce Ayarlar'dan en az bir Gemini API anahtarı ekleyin.", code="no_api_key")
+                return _json_err(f"Önce Ayarlar'dan en az bir {prov_spec.label} API anahtarı ekleyin.", code="no_api_key")
+            active_models = self._current_models(cfg)
+            if not active_models:
+                return _json_err(
+                    f"Önce Ayarlar'dan {prov_spec.label} için en az bir model ekleyin.",
+                    code="no_model",
+                )
             if not self.session.translation_lock.acquire(blocking=False):
                 return _json_err("Zaten aktif bir çeviri işi var.", code="busy")
-            active_models = self._current_models(cfg)
             range_disp = f"{start_key}–{end_key}" if end_key != start_key else start_key
             self._is_running = True
             self._cancel_event.clear()
@@ -514,7 +521,7 @@ class EMTBridge:
                 "badge": "ÇEVRİLİYOR",
                 "percent": 0,
                 "detail": f"{src.upper()} · Arc {arc_num} · Blm {range_disp}",
-                "active_model": active_models[0] if active_models else DEFAULT_GEMINI_MODELS[0],
+                "active_model": active_models[0],
                 "range_label": "",
                 "active_source": src,
                 "active_arc": arc_num,
@@ -1671,8 +1678,8 @@ class EMTBridge:
             cfg = self.session.get_config(reload=True)
             models = self._current_models(cfg)
             with self._lock:
-                if not self._is_running and models:
-                    self._progress["active_model"] = models[0]
+                if not self._is_running:
+                    self._progress["active_model"] = models[0] if models else ""
             return self.get_settings_snapshot()
         except Exception as exc:
             return _json_err(str(exc))
@@ -1811,14 +1818,15 @@ class EMTBridge:
             norm_mode = str(mode or "").strip().lower()
             if norm_mode not in ("quality", "quota", "custom"):
                 return _json_err("Geçersiz model modu.", code="invalid")
+            provider = self._active_provider()
             models = self._current_models()
-            if norm_mode in ("quality", "quota"):
+            if norm_mode in ("quality", "quota") and provider == "gemini" and models:
                 models = sort_models_for_mode(models, norm_mode)
                 if not self.session.save_user_models(models):
                     return _json_err("Model sırası kaydedilemedi.", code="save_failed")
             with self._lock:
-                if not self._is_running and models:
-                    self._progress["active_model"] = models[0]
+                if not self._is_running:
+                    self._progress["active_model"] = models[0] if models else ""
             self.session.save_user_setting("model_mode", norm_mode)
             return _json_ok(
                 models=models,
@@ -1906,14 +1914,19 @@ class EMTBridge:
                 return _json_err("Aktif çeviri sürerken model eklenemez.", code="busy")
         try:
             from .model_discovery import classify_model_tier
+            provider = self._active_provider()
             clean = str(model_name or "").strip()
             if not clean or not _MODEL_NAME_RE.match(clean):
-                return _json_err("Geçerli bir model adı girin (ör: gemini-2.5-flash).", code="invalid")
+                sample = (
+                    "deepseek/deepseek-chat"
+                    if provider == "openrouter"
+                    else ("deepseek-flash" if provider == "deepseek" else "gemini-2.5-flash")
+                )
+                return _json_err(f"Geçerli bir model adı girin (ör: {sample}).", code="invalid")
             models = self._current_models()
             if clean in models:
                 return _json_err("Bu model zaten listede var.", code="duplicate")
             updated = models + [clean]
-            provider = self._active_provider()
             if not self.session.save_provider_models(provider, updated):
                 return _json_err("Model kaydedilemedi.", code="save_failed")
             with self._lock:
@@ -1935,19 +1948,19 @@ class EMTBridge:
                 return _json_err("Aktif çeviri sürerken model silinemez.", code="busy")
         try:
             from .model_discovery import classify_model_tier
+            provider = self._active_provider()
             clean = str(model_name or "").strip()
             models = self._current_models()
             if clean not in models:
                 return _json_err("Model listede bulunamadı.", code="not_found")
-            if len(models) <= 1:
+            if len(models) <= 1 and provider != "openrouter":
                 return _json_err("En az bir model listede kalmalıdır.", code="last_model")
             updated = [m for m in models if m != clean]
-            provider = self._active_provider()
             if not self.session.save_provider_models(provider, updated):
                 return _json_err("Model silinemedi.", code="save_failed")
             with self._lock:
-                if not self._is_running and updated:
-                    self._progress["active_model"] = updated[0]
+                if not self._is_running:
+                    self._progress["active_model"] = updated[0] if updated else ""
             return _json_ok(
                 models=updated,
                 model_tiers={m: classify_model_tier(m) for m in updated},
@@ -1974,8 +1987,8 @@ class EMTBridge:
             if not self.session.save_provider_models(provider, defaults):
                 return _json_err("Varsayılan modeller kaydedilemedi.", code="save_failed")
             with self._lock:
-                if not self._is_running and defaults:
-                    self._progress["active_model"] = defaults[0]
+                if not self._is_running:
+                    self._progress["active_model"] = defaults[0] if defaults else ""
             if mode == "custom":
                 self.session.save_user_setting("model_mode", "quality")
             return _json_ok(

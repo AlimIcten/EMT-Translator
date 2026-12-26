@@ -33,6 +33,7 @@ from .exceptions import (
     APIPairUnavailableError,
     APITransportError,
     EmptyResponseError,
+    ModelCooldownError,
     RateLimitError,
     TranslationCancelledError,
     TranslationError,
@@ -565,7 +566,7 @@ class TOCManager:
         last_error = None
         max_attempts = max(6, len(api_mgr.model_configs))
         distinct_models = {c.model_name for c in api_mgr.model_configs}
-        overload_budget = max(8, len(distinct_models) * 3)
+        overload_budget = max(4, len(distinct_models) * 2)
 
         for start_i in range(0, total_missing, batch_size):
             if cancel_event and cancel_event.is_set():
@@ -610,7 +611,11 @@ class TOCManager:
             payload = {
                 "systemInstruction": {"parts": [{"text": sys_inst}]},
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
+                "generationConfig": {
+                    "temperature": 0.2,
+                    "maxOutputTokens": 4096,
+                    "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+                },
             }
 
             failed_models = set()
@@ -633,11 +638,11 @@ class TOCManager:
                 try:
                     key_cfg = await api_mgr.get_next_async(
                         is_fallback=(attempt > 0), cancel_event=cancel_event,
-                        exclude_models=failed_models)
+                        exclude_models=failed_models, max_total_wait=45.0)
                     if key_cfg.model_name in failed_models:
                         failed_models.clear()
                     resp = await client.generate(
-                        key_cfg, payload, cancel_event=cancel_event, timeout=45.0,
+                        key_cfg, payload, cancel_event=cancel_event, timeout=35.0,
                         fallback_payload=fallback_payload,
                     )
                     expected_1based = sorted(i + 1 for i in pending_indices)
@@ -676,6 +681,13 @@ class TOCManager:
                     except Exception as save_exc:
                         self.logger.error('Kesinti sırasında kısmi başlık kaydı başarısız: %s', save_exc)
                     raise
+                except ModelCooldownError as exc:
+                    last_error = exc
+                    self.logger.warning(
+                        "Fihrist başlıkları için tüm zeki modeller yoğunluk beklemesinde (%.0fs); deneme sonlandırılıyor.",
+                        exc.retry_after,
+                    )
+                    break
                 except APIPairUnavailableError as exc:
                     last_error = exc
                     attempt += 1

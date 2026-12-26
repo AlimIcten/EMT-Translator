@@ -1,7 +1,7 @@
 """
 EMT Translator - Çoklu Kaynak Web Kazıma Modülü
 - SyosetuScraper: ncode.syosetu.com (Japonca orijinal metin)
-- WCTScraper: witchculttranslation.com (İngilizce çeviri metin)
+- WCTScraper: witchcult.cc (İngilizce çeviri metin; eski witchculttranslation.com uyumlu)
 Harici ağ bağımlılığı olmadan standart kütüphane (urllib) ile çalışır.
 GZIP/Deflate sıkıştırmalarını otomatik çözer ve sahne ayırıcılarını normalize eder.
 """
@@ -51,6 +51,12 @@ def chapter_key_to_float(val) -> float:
         return 0.0
 
 
+_FULLWIDTH_ASCII_TRANS = str.maketrans(
+    "０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ",
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+)
+
+
 def extract_syosetu_chapter_number(title: str) -> Optional[int]:
     """Syosetu başlığından gerçek bölüm numarasını ayıklar; Prolog veya Ara Bölüm (幕間) ise None döner."""
     if not title:
@@ -65,6 +71,28 @@ def extract_syosetu_chapter_number(title: str) -> Optional[int]:
     if m2:
         return int(m2.group(1))
     return None
+
+
+def extract_syosetu_chapter_key(title: str) -> Optional[str]:
+    """Syosetu başlığından bölüm kimliğini ('50', '54B', '123A' vb.) ayıklar; ara bölüm ise None döner."""
+    if not title:
+        return None
+    norm = title.translate(_FULLWIDTH_ASCII_TRANS)
+    if any(k in norm for k in ("プロローグ", "幕間", "閑話", "後日談")) and not re.search(r"章\s*第?\s*\d+", norm):
+        return None
+    m = re.search(r"章\s*第?\s*(\d{1,3})\s*([A-Za-z])?(?![0-9A-Za-z])", norm)
+    if not m:
+        m = re.match(r"^\s*第?\s*(\d{1,3})\s*([A-Za-z])?\s*[話章\s ]", norm)
+    if not m:
+        return None
+    num = int(m.group(1))
+    if num <= 0:
+        return None
+    suffix = (m.group(2) or "").upper()
+    try:
+        return normalize_chapter_key(f"{num}{suffix}")
+    except ValueError:
+        return None
 
 
 
@@ -189,9 +217,14 @@ def format_fixed_turkish_title(chapter_key: str, translated_core: str) -> str:
     return clean_core or translated_core.strip()
 
 
+_ALLOWED_WCT_HOSTS = frozenset({
+    "www.witchcult.cc",
+    "witchcult.cc",
+    "witchculttranslation.com",
+})
 _ALLOWED_SOURCE_HOSTS = {
     "ncode.syosetu.com",
-    "witchculttranslation.com",
+    *_ALLOWED_WCT_HOSTS,
 }
 _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 _MAX_REDIRECTS = 5
@@ -603,19 +636,20 @@ class SyosetuScraper:
             a_num = ch.arc_number
             used = arc_used_keys.setdefault(a_num, set())
             last_main = arc_last_main_num.get(a_num, 0)
-            extracted_num = extract_syosetu_chapter_number(ch.title)
+            extracted_key = extract_syosetu_chapter_key(ch.title)
 
-            if extracted_num is not None and extracted_num > 0:
-                cand_key = str(extracted_num)
+            if extracted_key is not None:
+                identity = ChapterKey.parse(extracted_key)
+                cand_key = extracted_key
                 if cand_key in used:
                     sub = arc_sub_counter.get(a_num, 0) + 1
                     arc_sub_counter[a_num] = sub
-                    cand_key = f"{extracted_num}.{sub}"
-                else:
+                    cand_key = f"{identity.number}.{sub}"
+                elif not identity.suffix:
                     arc_sub_counter[a_num] = 0
-                arc_last_main_num[a_num] = max(last_main, extracted_num)
+                    arc_last_main_num[a_num] = max(last_main, identity.number)
                 ch.chapter_key = cand_key
-                ch.is_interlude = False
+                ch.is_interlude = bool(identity.suffix)
                 used.add(cand_key)
             else:
                 ch.is_interlude = True
@@ -741,17 +775,18 @@ class SyosetuScraper:
         sub_cnt = 0
         used_keys = set()
         for ch in chapters:
-            ext_n = extract_syosetu_chapter_number(ch.title)
-            if ext_n is not None and ext_n > 0:
-                cand_k = str(ext_n)
+            ext_key = extract_syosetu_chapter_key(ch.title)
+            if ext_key is not None:
+                identity = ChapterKey.parse(ext_key)
+                cand_k = ext_key
                 if cand_k in used_keys:
                     sub_cnt += 1
-                    cand_k = f"{ext_n}.{sub_cnt}"
-                else:
+                    cand_k = f"{identity.number}.{sub_cnt}"
+                elif not identity.suffix:
                     sub_cnt = 0
-                last_main = max(last_main, ext_n)
+                    last_main = max(last_main, identity.number)
                 ch.chapter_key = cand_k
-                ch.is_interlude = False
+                ch.is_interlude = bool(identity.suffix)
                 used_keys.add(cand_k)
             else:
                 ch.is_interlude = True
@@ -831,9 +866,10 @@ class SyosetuScraper:
 
 
 class WCTScraper:
-    """Witch Cult Translations asenkron bölüm kazıyıcı."""
+    """Witch Cult (witchcult.cc) asenkron İngilizce bölüm kazıyıcı."""
 
-    DEFAULT_BASE_URL = "https://witchculttranslation.com"
+    DEFAULT_BASE_URL = "https://www.witchcult.cc"
+    ALLOWED_HOSTS = _ALLOWED_WCT_HOSTS
 
     CREDIT_KEYWORDS = (
         "translated by",
@@ -866,7 +902,7 @@ class WCTScraper:
     ):
         self.base_url = _validated_source_url(
             (base_url or self.DEFAULT_BASE_URL).rstrip("/"),
-            allowed_hosts={"witchculttranslation.com"},
+            allowed_hosts=self.ALLOWED_HOSTS,
         )
         self.logger = logger if log is None else log
         self.cancel_event = cancel_event
@@ -895,21 +931,36 @@ class WCTScraper:
             label="WCT",
         )
 
+    def _is_legacy_host(self) -> bool:
+        return (urlparse(self.base_url).hostname or "").lower() == "witchculttranslation.com"
+
+    def arc_toc_url(self, arc_number: int) -> str:
+        if self._is_legacy_host():
+            return f"{self.base_url}/arc-{arc_number}/"
+        return f"{self.base_url}/arc/arc-{arc_number}"
+
     async def fetch_arc_toc_with_titles(self, arc_number: int) -> List[ChapterInfo]:
         """
         WCT Arc sayfasındaki tüm ana bölümleri, 75B gibi harfli bölümleri ve
         özel başlıklı ara bölümleri (X.5) eksiksiz yakalar.
+        Hem yeni witchcult.cc (/arc/arc-N, ul.toc-list) hem eski WCT
+        (/arc-N/, div.entry-content) yapısını destekler.
         """
-        toc_url = f"{self.base_url}/arc-{arc_number}/"
+        toc_url = self.arc_toc_url(arc_number)
         try:
             html = await self._fetch_html(toc_url)
         except PageNotFoundError:
             raise SourceNotAvailableError("wct", f"Arc {arc_number} WCT indeks sayfası bulunamadı.")
 
         soup = BeautifulSoup(html, "html.parser")
-        content_div = soup.find("div", class_="entry-content")
+        toc_list = soup.find("ul", class_="toc-list")
+        content_div = toc_list or soup.find("div", class_="entry-content")
         if not content_div:
-            raise ContentParseError("div.entry-content", f"WCT Arc {arc_number} indeks alanı bulunamadı.")
+            raise ContentParseError("ul.toc-list / div.entry-content", f"WCT Arc {arc_number} indeks alanı bulunamadı.")
+        is_toc_list = toc_list is not None
+        if is_toc_list:
+            for badge in content_div.select("span.ai-tag"):
+                badge.decompose()
 
         infos: List[ChapterInfo] = []
         seen_keys = set()
@@ -934,13 +985,15 @@ class WCTScraper:
                 for skip_w in ("pdf", "epub", "compilation", "donate", "table of contents")
             ):
                 continue
+            if is_toc_list and low_text.startswith("side story"):
+                continue
             arc_mentions = [int(m.group(1)) for m in re.finditer(r"\barc\s+(\d+)\b", low_text)]
             if arc_mentions and arc_number not in arc_mentions:
                 continue
 
             try:
                 chapter_url = urljoin(self.base_url + "/", href)
-                _validated_source_url(chapter_url, allowed_hosts={"witchculttranslation.com"})
+                _validated_source_url(chapter_url, allowed_hosts=self.ALLOWED_HOSTS)
             except Exception:
                 continue
 
@@ -948,23 +1001,26 @@ class WCTScraper:
             if norm_url in seen_urls:
                 continue
 
-            parent_text = ""
-            if link.parent and link.parent.name in ("p", "li", "td", "h3", "h4"):
-                parent_text = link.parent.get_text("", strip=False)
-                if "\n" in parent_text:
-                    for p_line in parent_text.splitlines():
-                        if text in p_line:
-                            parent_text = p_line.strip()
-                            break
-                parent_text = re.sub(r"\s+", " ", parent_text).strip()
-                parent_text = re.sub(r"\s*\((?:PDF|EPUB|Audio|Download).*?\)", "", parent_text, flags=re.I).strip()
+            if is_toc_list:
+                full_candidate = text
+            else:
+                parent_text = ""
+                if link.parent and link.parent.name in ("p", "li", "td", "h3", "h4"):
+                    parent_text = link.parent.get_text("", strip=False)
+                    if "\n" in parent_text:
+                        for p_line in parent_text.splitlines():
+                            if text in p_line:
+                                parent_text = p_line.strip()
+                                break
+                    parent_text = re.sub(r"\s+", " ", parent_text).strip()
+                    parent_text = re.sub(r"\s*\((?:PDF|EPUB|Audio|Download).*?\)", "", parent_text, flags=re.I).strip()
 
-            full_candidate = (
-                parent_text
-                if (parent_text and len(parent_text) > len(text) and len(parent_text) < 140
-                    and len(re.findall(r"\b(?:Chapter|Ch\.?)\s*\d", parent_text, re.I)) <= 1)
-                else text
-            )
+                full_candidate = (
+                    parent_text
+                    if (parent_text and len(parent_text) > len(text) and len(parent_text) < 140
+                        and len(re.findall(r"\b(?:Chapter|Ch\.?)\s*\d", parent_text, re.I)) <= 1)
+                    else text
+                )
 
             ch_key: Optional[str] = None
             is_inter = False
@@ -994,15 +1050,27 @@ class WCTScraper:
                     is_inter = False
                 else:
                     is_inter = True
-            elif "prologue" in low_text or "prologue" in low_href:
+            elif ("prologue" in low_text or "prologue" in low_href) and last_main_ch == 0:
                 ch_key = "0" if "0" not in seen_keys else f"0.{interlude_sub + 1}"
                 interlude_sub += 1
                 is_inter = True
             elif (
-                any(k in low_text or k in low_href for k in ("interlude", "side-chapter", "extra", "epilogue", "afterword"))
+                any(
+                    k in low_text or k in low_href
+                    for k in (
+                        "prologue",
+                        "interlude",
+                        "curtains close",
+                        "curtains-close",
+                        "side-chapter",
+                        "extra",
+                        "epilogue",
+                        "afterword",
+                    )
+                )
                 or re.search(r"/20\d\d/\d\d/\d\d/", low_href)
             ):
-                # WCT'de tarihli (/2022/05/14/...) bir hikaye linkiyse ve Chapter X yazmıyorsa bu bir Ara Bölümdür!
+                # Ara bölüm, faz başı prolog veya kapanış bölümü: mevcut ana bölümün sonrasına X.5 olarak yerleştir.
                 is_inter = True
                 if last_main_ch == 0:
                     ch_key = "0" if "0" not in seen_keys else f"0.{interlude_sub + 1}"
@@ -1097,11 +1165,19 @@ class WCTScraper:
     def parse_chapter_html(self, html: str, url: str, arc_number: int, chapter_number: int) -> Chapter:
         soup = BeautifulSoup(html, "html.parser")
 
-        title_tag = soup.find("h1", class_="entry-title")
-        raw_title = title_tag.get_text(strip=True) if title_tag else f"Arc {arc_number} Chapter {chapter_number}"
+        title_tag = (
+            soup.find("h1", class_="entry-title")
+            or soup.find("h1", class_="post-title")
+            or soup.find("h1")
+        )
+        raw_title = (
+            re.sub(r"\s+", " ", title_tag.get_text("", strip=False)).strip()
+            if title_tag
+            else f"Arc {arc_number} Chapter {chapter_number}"
+        )
 
         clean_title = raw_title.strip()
-        # Sadece 'Arc X Chapter Y - Title' veya 'Chapter Y: Title' başındaki前缀'i temizle, kelime içi '-' (Thirty-One) koru!
+        # 'Arc 10, Chapter 50 – “The Chick”' veya 'Chapter Y: Title' başındaki öneki temizle, kelime içi '-' (Thirty-One) koru!
         m_clean = re.match(
             r"^(?:Arc\s*\d+\s*[–\-:,]?\s*)?(?:Chapter|Ch\.?)\s*\d+(?:\.\d+|[A-Za-z])?\s*(?:[–—:]|\s+-\s+)\s*(.+)$",
             clean_title,
@@ -1109,27 +1185,45 @@ class WCTScraper:
         )
         if m_clean and m_clean.group(1).strip():
             clean_title = m_clean.group(1).strip().strip('“”"')
+        else:
+            # 'Arc 10, Prologue – “The Fateful Night”' veya 'Arc 10, Interlude I – “――Why?”'
+            m_arc_prefix = re.match(r"^Arc\s*\d+\s*[,–\-:]\s*(.+)$", clean_title, re.IGNORECASE)
+            if m_arc_prefix and m_arc_prefix.group(1).strip():
+                clean_title = m_arc_prefix.group(1).strip()
+            clean_title = re.sub(r"\s*[–—:]\s*[“\"]([^”\"]+)[”\"]\s*$", r" – \1", clean_title).strip()
 
-        content_div = soup.find("div", class_="entry-content")
+        content_div = soup.find("div", class_="entry-content") or soup.find("div", class_="entry")
         if not content_div:
-            raise ContentParseError("div.entry-content", f"WCT bölüm metin alanı bulunamadı: {url}")
+            raise ContentParseError("div.entry-content / div.entry", f"WCT bölüm metin alanı bulunamadı: {url}")
 
         for unwanted in content_div.find_all(["script", "style", "iframe", "noscript", "audio", "figure"]):
             unwanted.decompose()
 
         credits: List[str] = []
+        credits_div = soup.find("div", class_="credits")
+        if credits_div and credits_div is not content_div:
+            for cp in credits_div.find_all("p"):
+                ctext = re.sub(r"\s+", " ", cp.get_text("", strip=False)).strip()
+                if ctext:
+                    credits.append(ctext)
+
         paragraphs: List[str] = []
         translator_notes: List[str] = []
 
         in_story = False
         in_notes = False
 
-        for p in content_div.find_all("p"):
-            text = p.get_text(strip=True)
+        for node in content_div.find_all(["p", "hr"]):
+            if node.name == "hr":
+                if in_story and paragraphs and paragraphs[-1] != "* * *":
+                    paragraphs.append("* * *")
+                continue
+
+            text = re.sub(r"\s+", " ", node.get_text("", strip=False)).strip()
             if not text:
                 continue
 
-            if self._is_navigation(p):
+            if self._is_navigation(node):
                 continue
 
             lowered = text.lower()

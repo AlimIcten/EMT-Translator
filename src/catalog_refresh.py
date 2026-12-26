@@ -63,7 +63,7 @@ async def fetch_latest_catalogs(config, cancel_event=None, *, services=None):
                     arcs = set()
                     for link in soup.select('a[href]'):
                         url = urlsplit(urljoin(scraper.base_url + '/', link['href']))
-                        match = re.fullmatch(r'/arc-(\d+)/?', url.path)
+                        match = re.match(r'^/(?:arc/)?arc-(\d+)(?:/|$)', url.path)
                         if match and url.hostname == urlsplit(scraper.base_url).hostname:
                             arcs.add(int(match.group(1)))
                     if not arcs:

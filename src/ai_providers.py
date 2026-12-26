@@ -55,7 +55,6 @@ PROVIDERS: Dict[str, ProviderSpec] = {
         base_url="https://api.deepseek.com/v1/chat/completions",
         default_models=(
             "deepseek-flash",
-            "deepseek-v4-pro",
         ),
         default_rpm=60,
         env_key="DEEPSEEK_API_KEYS",
@@ -68,76 +67,12 @@ PROVIDERS: Dict[str, ProviderSpec] = {
         label="OpenRouter",
         protocol="openai",
         base_url="https://openrouter.ai/api/v1/chat/completions",
-        default_models=(
-            "deepseek/deepseek-chat",
-            "qwen/qwen3-235b-a22b",
-            "google/gemini-2.5-flash",
-        ),
+        default_models=(),
         default_rpm=30,
         env_key="OPENROUTER_API_KEYS",
         key_hint="sk-or-...",
         thinking_style="openai_reasoning",
         docs_hint="openrouter.ai",
-    ),
-    "openai": ProviderSpec(
-        id="openai",
-        label="OpenAI",
-        protocol="openai",
-        base_url="https://api.openai.com/v1/chat/completions",
-        default_models=(
-            "gpt-4.1-mini",
-            "gpt-4.1",
-            "gpt-4o-mini",
-        ),
-        default_rpm=30,
-        env_key="OPENAI_API_KEYS",
-        key_hint="sk-...",
-        thinking_style="openai_reasoning",
-        docs_hint="platform.openai.com",
-    ),
-    "groq": ProviderSpec(
-        id="groq",
-        label="Groq",
-        protocol="openai",
-        base_url="https://api.groq.com/openai/v1/chat/completions",
-        default_models=(
-            "qwen/qwen3-32b",
-            "openai/gpt-oss-120b",
-            "llama-3.3-70b-versatile",
-        ),
-        default_rpm=10,
-        env_key="GROQ_API_KEYS",
-        key_hint="gsk_...",
-        thinking_style="none",
-        docs_hint="console.groq.com",
-    ),
-    "cerebras": ProviderSpec(
-        id="cerebras",
-        label="Cerebras",
-        protocol="openai",
-        base_url="https://api.cerebras.ai/v1/chat/completions",
-        default_models=(
-            "qwen-3-235b-a22b",
-            "gpt-oss-120b",
-            "llama-3.3-70b",
-        ),
-        default_rpm=30,
-        env_key="CEREBRAS_API_KEYS",
-        key_hint="csk-...",
-        thinking_style="none",
-        docs_hint="cloud.cerebras.ai",
-    ),
-    "custom": ProviderSpec(
-        id="custom",
-        label="Özel (OpenAI Uyumlu)",
-        protocol="openai",
-        base_url="",
-        default_models=("custom-model",),
-        default_rpm=30,
-        env_key="CUSTOM_API_KEYS",
-        key_hint="sk-...",
-        thinking_style="none",
-        docs_hint="Özel OpenAI-uyumlu sunucu URL'si",
     ),
 }
 
@@ -145,10 +80,6 @@ PROVIDER_ORDER: Tuple[str, ...] = (
     "gemini",
     "deepseek",
     "openrouter",
-    "openai",
-    "groq",
-    "cerebras",
-    "custom",
 )
 
 
@@ -173,20 +104,7 @@ def normalize_thinking_level(level: Optional[str], default: str = "low") -> str:
 
 
 def resolve_chat_completions_url(provider: Optional[str], custom_base_url: str = "") -> str:
-    spec = get_provider_spec(provider)
-    if spec.id != "custom":
-        return spec.base_url
-    raw = str(custom_base_url or "").strip().rstrip("/")
-    if not raw:
-        return ""
-    parsed = urlparse(raw)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return ""
-    if raw.endswith("/chat/completions"):
-        return raw
-    if raw.endswith("/v1"):
-        return f"{raw}/chat/completions"
-    return f"{raw}/v1/chat/completions"
+    return get_provider_spec(provider).base_url
 
 
 def is_valid_custom_base_url(value: str) -> bool:

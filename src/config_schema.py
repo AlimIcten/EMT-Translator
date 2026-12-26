@@ -64,9 +64,11 @@ def _valid_model_name(value, name, *, allow_slash: bool = False):
     return cleaned
 
 
-def model_list(value, name, *, allow_slash: bool = False):
-    if not isinstance(value, list) or not value:
+def model_list(value, name, *, allow_slash: bool = False, allow_empty: bool = False):
+    if not isinstance(value, list) or (not allow_empty and not value):
         raise ConfigValidationError(f"{name}: boş olmayan model listesi olmalı")
+    if not value:
+        return []
     return list(dict.fromkeys(_valid_model_name(item, name, allow_slash=allow_slash) for item in value))
 
 
@@ -119,6 +121,18 @@ def _optional_base_url(value, name):
     return cleaned
 
 
+_REMOVED_PROVIDERS = frozenset({'openai', 'groq', 'cerebras', 'custom'})
+
+
+def _ai_provider_value(value, name):
+    cleaned = text_value(value, name).lower()
+    if cleaned in {'gemini', 'deepseek', 'openrouter'}:
+        return cleaned
+    if cleaned in _REMOVED_PROVIDERS:
+        return 'gemini'
+    raise ConfigValidationError(f"{name}: geçersiz seçenek")
+
+
 def normalize_settings(value):
     data = object_value(value, 'user_settings')
     validators = {
@@ -145,7 +159,7 @@ def normalize_settings(value):
         'auto_tag_speakers': boolean_value,
         'include_speakers_in_epub': boolean_value,
         'ui_reader_show_speakers': boolean_value,
-        'ai_provider': _choice_value({'gemini', 'deepseek', 'openrouter', 'openai', 'groq', 'cerebras', 'custom'}),
+        'ai_provider': _ai_provider_value,
         'custom_api_base_url': _optional_base_url,
         'translation_thinking_level': _choice_value({'off', 'minimal', 'low', 'high', 'default'}),
         'speaker_thinking_level': _choice_value({'off', 'minimal', 'low', 'high', 'default'}),

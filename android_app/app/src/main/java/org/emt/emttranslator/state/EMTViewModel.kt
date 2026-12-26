@@ -1524,8 +1524,8 @@ class EMTViewModel(
     }
 
     private fun syncIdleActiveModel(models: List<String>) {
-        if (!progress.isRunning && models.isNotEmpty()) {
-            progress = progress.copy(activeModel = models.first())
+        if (!progress.isRunning) {
+            progress = progress.copy(activeModel = models.firstOrNull().orEmpty())
         }
     }
 
@@ -1856,7 +1856,10 @@ class EMTViewModel(
                     modelTiers = parseModelTiers(res.optJSONObject("model_tiers")),
                     modelRpms = parseModelRpms(res.optJSONObject("model_rpms")),
                 )
-                emitToast("Varsayılan model listesi yüklendi")
+                emitToast(
+                    if (updatedModels.isEmpty()) "Model listesi temizlendi"
+                    else "Varsayılan model listesi yüklendi"
+                )
             } else {
                 emitToast(res.optString("error", "Sıfırlanamadı"))
             }
