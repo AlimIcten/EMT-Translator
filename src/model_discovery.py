@@ -188,34 +188,42 @@ def build_smart_api_manager(
     purpose: str = "Bu işlem",
 ):
     """Build an APIKeyManager restricted STRICTLY to non-lite smart models with key rotation."""
+    from .ai_providers import get_provider_spec, normalize_provider_id
     from .api_budget import APIBudget
     from .api_manager import APIKeyManager, APIKeySlot
     from .exceptions import TranslationError
 
+    provider = normalize_provider_id(getattr(config, "provider", "gemini"))
+    custom_base_url = str(getattr(config, "custom_base_url", "") or "").strip()
+    spec = get_provider_spec(provider)
+
     entries = [e for e in getattr(config, "api_keys", ()) if getattr(e, "key", "")]
     if not entries:
-        raise TranslationError("NO_API_KEY", f"{purpose} için en az bir Gemini API anahtarı gerekli.")
-
-    cached_models: List[str] = []
-    try:
-        cached_models = ModelDiscoveryManager(data_dir).get_cached_models()
-    except Exception:
-        cached_models = []
+        raise TranslationError("NO_API_KEY", f"{purpose} için en az bir {spec.label} API anahtarı gerekli.")
 
     configured = list(getattr(config, "models", None) or ())
     if not configured and entries:
         configured = list(getattr(entries[0], "models", None) or ())
 
-    smart_models = select_smart_models(
-        configured,
-        cached_models=cached_models,
-        defaults=DEFAULT_GEMINI_MODELS,
-    )
-    if not smart_models:
-        raise TranslationError(
-            "NO_SMART_MODEL",
-            f"{purpose} için lite olmayan zeki bir Gemini modeli bulunamadı.",
+    if provider == "gemini":
+        cached_models: List[str] = []
+        try:
+            cached_models = ModelDiscoveryManager(data_dir).get_cached_models()
+        except Exception:
+            cached_models = []
+
+        smart_models = select_smart_models(
+            configured,
+            cached_models=cached_models,
+            defaults=DEFAULT_GEMINI_MODELS,
         )
+        if not smart_models:
+            raise TranslationError(
+                "NO_SMART_MODEL",
+                f"{purpose} için lite olmayan zeki bir Gemini modeli bulunamadı.",
+            )
+    else:
+        smart_models = [str(m).strip() for m in configured if str(m).strip()] or list(spec.default_models)
 
     slots = [
         APIKeySlot(
@@ -230,7 +238,14 @@ def build_smart_api_manager(
         getattr(getattr(config, "rate_limit", None), "rpm", 12),
         getattr(getattr(config, "rate_limit", None), "delay_between_requests", 2.0),
     )
-    mgr = APIKeyManager(slots, budget=budget, log=log, rotate_keys=True)
+    mgr = APIKeyManager(
+        slots,
+        budget=budget,
+        log=log,
+        rotate_keys=True,
+        provider=provider,
+        custom_base_url=custom_base_url,
+    )
     limits = {entry.key: getattr(entry, "model_daily_limits", {}) for entry in entries}
     for pair in mgr.model_configs:
         pair.daily_limit = limits.get(pair.key, {}).get(pair.model_name, pair.slot.daily_limit)

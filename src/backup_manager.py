@@ -33,6 +33,8 @@ _ALLOWED_ROOT_FILES = frozenset({
 _FORBIDDEN_NAMES = frozenset({
     "gemini_api_key.enc",
     ".gemini_api_key.enc.lock",
+    "provider_keys.enc",
+    ".provider_keys.enc.lock",
     ".env",
     "config.json",
     ".api-budget.json",

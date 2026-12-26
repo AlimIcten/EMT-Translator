@@ -43,8 +43,10 @@ SPEAKER_SYSTEM_PROMPT = (
     "2. Bir karakterin gerçek adı, lakabı veya kod adı metinde söylendiği ANDAN İTİBAREN (o satır dahil!) "
     "artık ASLA '???' yazma; doğrudan o kısa adı/kod adını yaz!\n"
     "3. '???' YALNIZCA konuşmacının ne gerçek adı ne de kod adı/lakabı o ana kadar metinde hiç geçmediyse kullanılır.\n"
-    "4. Kendi gerekçende karakterin adını veya kod adını biliyorsan, speaker alanına da o kısa adı yaz, '???' yazma.\n"
-    "5. Yalnızca geçerli bir JSON dizisi döndür: "
+    "4. SPOILER KURALI: Karakterin adı o sahnede metin içinde açıkça geçmediyse veya anlatıcı ondan 'canavar/yabancı/gizemli ses' diye bahsediyorsa, "
+    "dışarıdan Re:Zero bilginle tahmin yürütüp adını YAZMA; sürprizi korumak için mutlaka '???' yaz.\n"
+    "5. Diyalog satırlarında verilen orijinal Japonca (JP) metindeki konuşma biçimine (ör. resmî hitap, kedi ağzı, karakter zamirleri) dikkat et.\n"
+    "6. Yalnızca geçerli bir JSON dizisi döndür: "
     '[{"idx": 12, "speaker": "Subaru", "confidence": 0.92, "reason": "kısa Türkçe gerekçe"}]'
 )
 
@@ -260,7 +262,10 @@ async def tag_chapter_speakers(
                 lines.append("--- SAHNE GEÇİŞİ ---")
                 continue
             if idx in target_ids:
-                lines.append(f"[DİYALOG idx={idx}] {tr_p}")
+                if orig_p and orig_p != tr_p:
+                    lines.append(f"[DİYALOG idx={idx}] TR: {tr_p} | JP: {orig_p}")
+                else:
+                    lines.append(f"[DİYALOG idx={idx}] {tr_p}")
             elif idx in resolved_by_idx:
                 lines.append(f"[KONUŞAN: {resolved_by_idx[idx]}] {tr_p}")
             else:
@@ -283,15 +288,20 @@ async def tag_chapter_speakers(
             + "Aşağıdaki Re:Zero bölüm kesitinde yalnızca [DİYALOG idx=...] satırları için konuşmacı önerisi üret:\n\n"
             + "\n".join(lines)
         )
+        from .ai_providers import normalize_thinking_level
         gen_cfg: Dict[str, Any] = {
             "temperature": 0.1,
             "maxOutputTokens": 4096,
         }
-        norm_thinking = str(thinking_level or "low").strip().lower()
-        if norm_thinking == "minimal":
+        norm_thinking = normalize_thinking_level(thinking_level, default="low")
+        if norm_thinking == "off":
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "OFF", "thinkingBudget": 0}
+        elif norm_thinking == "minimal":
             gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
         elif norm_thinking == "low":
             gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+        elif norm_thinking == "high":
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "HIGH"}
 
         payload = {
             "systemInstruction": {"parts": [{"text": SPEAKER_SYSTEM_PROMPT}]},

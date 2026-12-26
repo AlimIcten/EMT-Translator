@@ -156,10 +156,11 @@ class GeminiTranslator:
     SYSTEM_INSTRUCTION_JP = """Sen "Re:Zero kara Hajimeru Isekai Seikatsu" web romanını Japoncadan Türkçeye çeviren profesyonel bir edebiyat çevirmenisin.
 
 KURALLAR:
-1. Metni akıcı, doğal ve edebi bir Türkçeye çevir; Japonca tırnak (「」/『』) veya çift çizgi (――) bırakma, standart Türkçe noktalama ("...", —) kullan. Orijinal metinde özellikle İngilizce yazılmamış kısımlarda İngilizce kalıp ("That's right" vb.) bırakma.
+1. Metni akıcı, doğal ve edebi bir Türkçeye çevir; Japonca tırnak (「」/『』), köşeli ayraç (《》/«») veya çift çizgi (――) bırakma, standart Türkçe noktalama ("...", —) kullan. Orijinal metinde özellikle İngilizce yazılmamış kısımlarda İngilizce kalıp ("That's right" vb.) bırakma.
 2. <<...>> işaretleri içindeki özel terimleri koru, işaretleri kaldırarak cümleye doğal biçimde yerleştir.
 3. Yalnızca özel karakter isimlerine eklenen saygı/hitap eklerini (-sama, -san, -kun, -chan, -tan, -dono, -sensei) isme bitişik olarak koru (Örn: Emilia-tan, Subaru-kun); normal kelimelere, unvanlara veya fiillere kesinlikle saygı eki ekleme.
-4. Sana gönderilen numaralı "[1] ...", "[2] ..." satır formatını birebir koruyarak sadece çeviriyi döndür; fazladan açıklama yazma."""
+4. Japonca özel zamirleri veya deyimleri "yani..." diye açıklayarak uzatma; karakterin tavrına uygun kısa, vurucu ve doğal Türkçe karşılık kullan.
+5. Sana gönderilen numaralı "[1] ...", "[2] ..." satır formatını birebir koruyarak sadece çeviriyi döndür; fazladan açıklama yazma."""
 
     SYSTEM_INSTRUCTION_EN = """Sen "Re:Zero kara Hajimeru Isekai Seikatsu" web romanını İngilizceden (Witch Cult Translations) Türkçeye çeviren profesyonel bir edebiyat çevirmenisin.
 
@@ -175,16 +176,20 @@ KURALLAR:
 
     @staticmethod
     def _normalize_thinking_level(level: Optional[str]) -> str:
-        norm = str(level or "low").strip().lower()
-        return norm if norm in ("minimal", "low", "default") else "low"
+        from .ai_providers import normalize_thinking_level
+        return normalize_thinking_level(level, default="low")
 
     @classmethod
-    def _thinking_config(cls, level: Optional[str]) -> Optional[Dict[str, str]]:
+    def _thinking_config(cls, level: Optional[str]) -> Optional[Dict[str, Any]]:
         norm = cls._normalize_thinking_level(level)
+        if norm == "off":
+            return {"thinkingLevel": "OFF", "thinkingBudget": 0}
         if norm == "minimal":
             return {"thinkingLevel": "MINIMAL"}
         if norm == "low":
             return {"thinkingLevel": "LOW"}
+        if norm == "high":
+            return {"thinkingLevel": "HIGH"}
         return None
 
     def __init__(
@@ -207,10 +212,14 @@ KURALLAR:
         self.thinking_level = self._normalize_thinking_level(thinking_level)
         self.default_chunk_size = max(6, min(35, int(default_chunk_size or self.DEFAULT_CHUNK_SIZE)))
         self.default_batch_chars = max(1500, min(10000, int(default_batch_chars or self.DEFAULT_BATCH_CHARS)))
-        self._post_fn = post if post is not None else lambda *a, **kw: _post_json_sync(*a, **kw)
-        self.client = GeminiClient(api_manager, rate_limiter, post=self._post_fn)
+        is_gemini = (getattr(api_manager, "provider", "gemini") or "gemini") == "gemini"
+        self._post_fn = post if post is not None else (lambda *a, **kw: _post_json_sync(*a, **kw))
+        client_post = post if (post is not None or not is_gemini) else self._post_fn
+        self.client = GeminiClient(api_manager, rate_limiter, post=client_post)
+        smart_is_gemini = (getattr(smart_api_manager, "provider", "gemini") or "gemini") == "gemini" if smart_api_manager is not None else True
+        smart_post = post if (post is not None or not smart_is_gemini) else self._post_fn
         self._smart_client = (
-            GeminiClient(smart_api_manager, rate_limiter, post=self._post_fn)
+            GeminiClient(smart_api_manager, rate_limiter, post=smart_post)
             if smart_api_manager is not None
             else None
         )

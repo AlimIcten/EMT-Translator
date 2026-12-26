@@ -114,8 +114,19 @@ class APIKeyManager:
     OVERLOAD_MAX_COOLDOWN = 300.0
     DAILY_QUOTA_COOLDOWN = 1800.0
 
-    def __init__(self, key_entries: Optional[List[APIKeySlot]] = None, *, budget=None, log=None, rotate_keys: bool = True):
+    def __init__(
+        self,
+        key_entries: Optional[List[APIKeySlot]] = None,
+        *,
+        budget=None,
+        log=None,
+        rotate_keys: bool = True,
+        provider: str = "gemini",
+        custom_base_url: str = "",
+    ):
         self.logger = logger if log is None else log
+        self.provider = str(provider or "gemini").strip().lower()
+        self.custom_base_url = str(custom_base_url or "").strip()
         self.slots: List[APIKeySlot] = key_entries or []
         for slot in self.slots:
             slot.log = self.logger
@@ -230,9 +241,14 @@ class APIKeyManager:
             APIKeySlot(key=entry.key, models=list(entry.models), daily_limit=entry.daily_limit)
             for entry in config.api_keys
         ]
-        manager = cls(slots, budget=APIBudget(directory, config.rate_limit.rpm,
-                                            config.rate_limit.delay_between_requests),
-                      log=log, rotate_keys=rotate_keys)
+        manager = cls(
+            slots,
+            budget=APIBudget(directory, config.rate_limit.rpm, config.rate_limit.delay_between_requests),
+            log=log,
+            rotate_keys=rotate_keys,
+            provider=getattr(config, "provider", "gemini") or "gemini",
+            custom_base_url=getattr(config, "custom_base_url", "") or "",
+        )
         limits = {entry.key: entry.model_daily_limits for entry in config.api_keys}
         for pair in manager.model_configs:
             pair.daily_limit = limits[pair.key].get(pair.model_name, pair.slot.daily_limit)

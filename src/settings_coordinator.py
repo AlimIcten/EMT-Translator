@@ -18,8 +18,8 @@ from .exceptions import ConfigValidationError, TranslationCancelledError
 _process_lock = threading.RLock()
 _owned = threading.local()
 _JOURNAL = '.settings-transaction.json'
-_FILES = {'.env', 'gemini_api_key.enc', 'user_models.json',
-          'user_settings.json', '.api-budget.json'}
+_FILES = {'.env', 'gemini_api_key.enc', 'provider_keys.enc', 'user_models.json',
+          'provider_models.json', 'user_settings.json', '.api-budget.json'}
 _ENV = ('GEMINI_API_KEYS', 'GEMINI_API_MODELS')
 
 

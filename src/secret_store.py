@@ -182,3 +182,83 @@ def load_android_secret(internal_dir: Path) -> Optional[str]:
             return value
     except (OSError, UnicodeError):
         raise SecretStorageError("Kayıtlı API anahtarı okunamadı; dosya korundu.") from None
+
+
+@contextmanager
+def _provider_secret_lock(directory):
+    if fcntl is None:
+        raise SecretStorageError("Güvenli anahtar dosyası kilidi kullanılamıyor.")
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / ".provider_keys.enc.lock").open("a+b") as lock:
+        deadline = time.monotonic() + LOCK_TIMEOUT
+        while True:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise SecretStorageError("Sağlayıcı anahtarı başka bir işlem tarafından kullanılıyor.") from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def save_android_provider_keys(internal_dir: Path, mapping: dict) -> bool:
+    """Gemini dışındaki sağlayıcı anahtarlarını AndroidKeyStore AES-GCM ile şifreli saklar."""
+    import json
+    if not isinstance(mapping, dict):
+        return False
+    clean_map = {}
+    for k, v in mapping.items():
+        if isinstance(k, str) and k.strip() and isinstance(v, list):
+            items = [str(item).strip() for item in v if str(item).strip()]
+            if items:
+                clean_map[k.strip().lower()] = items
+    try:
+        with _provider_secret_lock(internal_dir):
+            target = internal_dir / "provider_keys.enc"
+            if not clean_map:
+                if target.exists():
+                    target.unlink()
+                return True
+            raw_json = json.dumps(clean_map, ensure_ascii=False)
+            cipher = _android_cipher(1)
+            raw_bytes = _to_java_bytes(raw_json.encode("utf-8"))
+            encrypted = bytes([(b + 256) % 256 for b in cipher.doFinal(raw_bytes)])
+            nonce = bytes([(b + 256) % 256 for b in cipher.getIV()])
+            payload = "ENC:" + base64.b64encode(nonce + encrypted).decode("ascii")
+
+            def verify(content):
+                if _decode_secret(content, allow_legacy=False) != raw_json:
+                    raise SecretStorageError("Şifreli sağlayıcı anahtarı doğrulanamadı.")
+
+            _atomic_write_text(target, payload, verify)
+        return True
+    except Exception:
+        return False
+
+
+def load_android_provider_keys(internal_dir: Path) -> dict:
+    """AndroidKeyStore ile şifrelenmiş sağlayıcı anahtar haritasını çözer."""
+    import json
+    try:
+        with _provider_secret_lock(internal_dir):
+            target = internal_dir / "provider_keys.enc"
+            if not target.exists():
+                return {}
+            content = target.read_text(encoding="utf-8")
+            raw_json = _decode_secret(content, allow_legacy=False)
+            parsed = json.loads(raw_json)
+            if not isinstance(parsed, dict):
+                raise SecretStorageError("Sağlayıcı anahtar deposu geçersiz biçimde.")
+            return {
+                str(k).strip().lower(): [str(x).strip() for x in v if str(x).strip()]
+                for k, v in parsed.items()
+                if isinstance(v, list)
+            }
+    except SecretStorageError:
+        raise
+    except (OSError, UnicodeError, ValueError):
+        raise SecretStorageError("Kayıtlı sağlayıcı anahtarları okunamadı; dosya korundu.") from None

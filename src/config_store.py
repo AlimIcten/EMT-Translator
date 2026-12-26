@@ -23,7 +23,7 @@ class ConfigStore:
 
     def _signature(self):
         result = []
-        for name in ('config.json', 'user_settings.json', 'user_models.json', '.env', 'gemini_api_key.enc'):
+        for name in ('config.json', 'user_settings.json', 'user_models.json', 'provider_models.json', '.env', 'gemini_api_key.enc', 'provider_keys.enc'):
             try:
                 stat = (self.directory / name).stat()
                 result.append((name, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino))
@@ -161,6 +161,97 @@ class ConfigStore:
                         _write_bytes(path, ('\n'.join(lines) + ('\n' if lines else '')).encode('utf-8'))
                     if isinstance(self._initial_environment, dict):
                         self._initial_environment.pop('GEMINI_API_KEYS', None)
+                self.get_config(reload=True)
+            return True
+        except Exception:
+            return False
+
+    def save_provider_models(self, provider, models):
+        from .ai_providers import normalize_provider_id
+        pid = normalize_provider_id(provider)
+        if pid == 'gemini':
+            return self.save_user_models(models)
+        try:
+            cleaned = model_list(models, f'provider_models.{pid}', allow_slash=True)
+            with configuration_guard(self.directory), SettingsTransaction(
+                self.directory, [config.PROVIDER_MODELS_FILENAME], participant=self
+            ):
+                target = self.directory / config.PROVIDER_MODELS_FILENAME
+                existing = {}
+                if target.exists():
+                    try:
+                        parsed = json.loads(target.read_text(encoding='utf-8'))
+                        if isinstance(parsed, dict):
+                            existing = parsed
+                    except Exception:
+                        existing = {}
+                existing[pid] = cleaned
+                config._atomic_write_json(target, existing)
+                self.get_config(reload=True)
+            return True
+        except Exception:
+            return False
+
+    def save_provider_api_keys(self, provider, key):
+        from .ai_providers import get_provider_spec, normalize_provider_id
+        pid = normalize_provider_id(provider)
+        if pid == 'gemini':
+            return self.save_user_api_key(key)
+        try:
+            if not isinstance(key, str) or any(c in key for c in ('\n', '\r', '\x00')):
+                return False
+            clean_list = [k.strip() for k in key.split(',') if k.strip()]
+            if not clean_list:
+                return False
+            clean = ','.join(clean_list)
+            spec = get_provider_spec(pid)
+            name = 'provider_keys.enc' if self.platform == 'android' else '.env'
+            with configuration_guard(self.directory), SettingsTransaction(self.directory, [name], participant=self):
+                if self.platform == 'android':
+                    from .secret_store import load_android_provider_keys, save_android_provider_keys
+                    try:
+                        current = load_android_provider_keys(self.directory)
+                    except Exception:
+                        current = {}
+                    current[pid] = clean_list
+                    if not save_android_provider_keys(self.directory, current):
+                        raise ConfigValidationError('Sağlayıcı API anahtarı kaydedilemedi.')
+                else:
+                    path = self.directory / name
+                    lines = path.read_text(encoding='utf-8').splitlines() if path.exists() else []
+                    lines = [line for line in lines if line.partition('=')[0].strip() != spec.env_key]
+                    lines.append(f'{spec.env_key}={clean}')
+                    _write_bytes(path, ('\n'.join(lines) + '\n').encode('utf-8'))
+                self.get_config(reload=True)
+            return True
+        except Exception:
+            return False
+
+    def clear_provider_api_keys(self, provider):
+        from .ai_providers import get_provider_spec, normalize_provider_id
+        pid = normalize_provider_id(provider)
+        if pid == 'gemini':
+            return self.clear_user_api_keys()
+        try:
+            spec = get_provider_spec(pid)
+            name = 'provider_keys.enc' if self.platform == 'android' else '.env'
+            with configuration_guard(self.directory), SettingsTransaction(self.directory, [name], participant=self):
+                if self.platform == 'android':
+                    from .secret_store import load_android_provider_keys, save_android_provider_keys
+                    try:
+                        current = load_android_provider_keys(self.directory)
+                    except Exception:
+                        current = {}
+                    current.pop(pid, None)
+                    save_android_provider_keys(self.directory, current)
+                else:
+                    path = self.directory / name
+                    if path.exists():
+                        lines = path.read_text(encoding='utf-8').splitlines()
+                        lines = [line for line in lines if line.partition('=')[0].strip() != spec.env_key]
+                        _write_bytes(path, ('\n'.join(lines) + ('\n' if lines else '')).encode('utf-8'))
+                    if isinstance(self._initial_environment, dict):
+                        self._initial_environment.pop(spec.env_key, None)
                 self.get_config(reload=True)
             return True
         except Exception:

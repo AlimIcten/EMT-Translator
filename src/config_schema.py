@@ -48,23 +48,26 @@ def boolean_value(value, name):
 
 
 _MODEL_NAME_RE = None
+_PROVIDER_MODEL_NAME_RE = None
 
 
-def _valid_model_name(value, name):
-    global _MODEL_NAME_RE
+def _valid_model_name(value, name, *, allow_slash: bool = False):
+    global _MODEL_NAME_RE, _PROVIDER_MODEL_NAME_RE
     if _MODEL_NAME_RE is None:
         import re
         _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+        _PROVIDER_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
     cleaned = text_value(value, name)
-    if not _MODEL_NAME_RE.match(cleaned):
+    pattern = _PROVIDER_MODEL_NAME_RE if allow_slash else _MODEL_NAME_RE
+    if ".." in cleaned or not pattern.match(cleaned):
         raise ConfigValidationError(f"{name}: geçersiz model adı")
     return cleaned
 
 
-def model_list(value, name):
+def model_list(value, name, *, allow_slash: bool = False):
     if not isinstance(value, list) or not value:
         raise ConfigValidationError(f"{name}: boş olmayan model listesi olmalı")
-    return list(dict.fromkeys(_valid_model_name(item, name) for item in value))
+    return list(dict.fromkeys(_valid_model_name(item, name, allow_slash=allow_slash) for item in value))
 
 
 def normalize_budget_fields(value, name, *, per_key=False):
@@ -102,6 +105,20 @@ def _optional_positive_int(value, name):
     return None if val == 0 else val
 
 
+def _optional_base_url(value, name):
+    if value is None:
+        return ""
+    if not isinstance(value, str) or '\x00' in value:
+        raise ConfigValidationError(f"{name}: metin olmalı")
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    from .ai_providers import is_valid_custom_base_url
+    if not is_valid_custom_base_url(cleaned):
+        raise ConfigValidationError(f"{name}: geçerli http/https URL olmalı")
+    return cleaned
+
+
 def normalize_settings(value):
     data = object_value(value, 'user_settings')
     validators = {
@@ -128,7 +145,10 @@ def normalize_settings(value):
         'auto_tag_speakers': boolean_value,
         'include_speakers_in_epub': boolean_value,
         'ui_reader_show_speakers': boolean_value,
-        'translation_thinking_level': _choice_value({'minimal', 'low', 'default'}),
+        'ai_provider': _choice_value({'gemini', 'deepseek', 'openrouter', 'openai', 'groq', 'cerebras', 'custom'}),
+        'custom_api_base_url': _optional_base_url,
+        'translation_thinking_level': _choice_value({'off', 'minimal', 'low', 'high', 'default'}),
+        'speaker_thinking_level': _choice_value({'off', 'minimal', 'low', 'high', 'default'}),
         'translation_batch_chars': lambda value, name: integer_value(value, name, minimum=1500, maximum=10000),
         'translation_chunk_size': lambda value, name: integer_value(value, name, minimum=6, maximum=35),
         'speaker_window_size': lambda value, name: integer_value(value, name, minimum=30, maximum=120),

@@ -46,6 +46,7 @@ DEFAULT_GEMINI_MODELS = [
 ]
 
 USER_MODELS_FILENAME = "user_models.json"
+PROVIDER_MODELS_FILENAME = "provider_models.json"
 USER_SETTINGS_FILENAME = "user_settings.json"
 SETTINGS_LOCK_TIMEOUT = 5.0
 
@@ -322,10 +323,28 @@ class GlossaryConfig:
     preserve_honorifics: bool = True
 
 
+def _load_saved_provider_models(internal_dir: Path, provider: str) -> Optional[List[str]]:
+    target = internal_dir / PROVIDER_MODELS_FILENAME
+    if not target.exists():
+        return None
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        items = raw.get(provider)
+        if not isinstance(items, list) or not items:
+            return None
+        return model_list(items, f"provider_models.{provider}", allow_slash=(provider != "gemini"))
+    except Exception:
+        return None
+
+
 @dataclass
 class Config:
     api_keys: List[APIKeyEntry] = field(default_factory=list)
     models: List[str] = field(default_factory=lambda: list(DEFAULT_GEMINI_MODELS))
+    provider: str = "gemini"
+    custom_base_url: str = ""
     source: SourceConfig = field(default_factory=SourceConfig)
     rate_limit: RateLimitConfig = field(default_factory=RateLimitConfig)
     scraping: ScrapingConfig = field(default_factory=ScrapingConfig)
@@ -406,52 +425,85 @@ class ConfigManager:
         data = normalize_config(data)
         config = Config(config_path=str(self.config_path))
 
-        # 1. Modeller ve API Anahtarları
-        saved_user_models = _load_saved_user_models(self.internal_dir)
-        env_keys = self.environment.get("GEMINI_API_KEYS", "")
-        env_models = self.environment.get("GEMINI_API_MODELS", "")
+        from .ai_providers import get_provider_spec, normalize_provider_id
+        user_settings = normalize_settings(self.settings_loader())
+        active_provider = normalize_provider_id(user_settings.get("ai_provider"))
+        custom_base_url = str(user_settings.get("custom_api_base_url") or "")
+        config.provider = active_provider
+        config.custom_base_url = custom_base_url
 
-        raw_models = (
-            data.get("models")
-            or data.get("api_models")
-            or list(DEFAULT_GEMINI_MODELS)
-        )
-
-        if saved_user_models:
-            default_models = list(saved_user_models)
-        elif env_models:
-            default_models = [m.strip() for m in env_models.split(",") if m.strip()]
-        else:
-            default_models = list(raw_models)
-
-        config.models = list(default_models)
         budgets = data.get("api_budgets", {})
         daily_limit = budgets.get("daily_limit", 2000)
         model_limits = budgets.get("model_daily_limits", {})
         key_limits = budgets.get("key_daily_limits", {})
 
-        if env_keys:
-            keys = [k.strip() for k in env_keys.split(",") if k.strip()]
-            config.api_keys = []
-            for i, key in enumerate(keys):
-                per_key_models = self.environment.get(f"GEMINI_API_MODELS_{i+1}")
-                models = (
-                    [m.strip() for m in per_key_models.split(",") if m.strip()]
-                    if (per_key_models and not saved_user_models)
-                    else default_models.copy()
-                )
-                config.api_keys.append(APIKeyEntry(key=key, models=models,
-                    daily_limit=key_limits.get(str(i + 1), daily_limit),
-                    model_daily_limits=dict(model_limits)))
-        elif "api_keys" in data:
+        # 1. Modeller ve API Anahtarları
+        if active_provider == "gemini":
+            saved_user_models = _load_saved_user_models(self.internal_dir)
+            env_keys = self.environment.get("GEMINI_API_KEYS", "")
+            env_models = self.environment.get("GEMINI_API_MODELS", "")
+
+            raw_models = (
+                data.get("models")
+                or data.get("api_models")
+                or list(DEFAULT_GEMINI_MODELS)
+            )
+
+            if saved_user_models:
+                default_models = list(saved_user_models)
+            elif env_models:
+                default_models = [m.strip() for m in env_models.split(",") if m.strip()]
+            else:
+                default_models = list(raw_models)
+
+            config.models = list(default_models)
+
+            if env_keys:
+                keys = [k.strip() for k in env_keys.split(",") if k.strip()]
+                config.api_keys = []
+                for i, key in enumerate(keys):
+                    per_key_models = self.environment.get(f"GEMINI_API_MODELS_{i+1}")
+                    models = (
+                        [m.strip() for m in per_key_models.split(",") if m.strip()]
+                        if (per_key_models and not saved_user_models)
+                        else default_models.copy()
+                    )
+                    config.api_keys.append(APIKeyEntry(key=key, models=models,
+                        daily_limit=key_limits.get(str(i + 1), daily_limit),
+                        model_daily_limits=dict(model_limits)))
+            elif "api_keys" in data:
+                config.api_keys = [
+                    APIKeyEntry(
+                        key=ak.get("key", ""),
+                        models=(default_models.copy() if saved_user_models else ak.get("models", default_models)),
+                        daily_limit=ak.get("daily_limit", key_limits.get(str(index + 1), daily_limit)),
+                        model_daily_limits={**model_limits, **ak.get("model_daily_limits", {})},
+                    )
+                    for index, ak in enumerate(data["api_keys"])
+                ]
+        else:
+            spec = get_provider_spec(active_provider)
+            saved_prov_models = _load_saved_provider_models(self.internal_dir, active_provider)
+            default_models = list(saved_prov_models or spec.default_models)
+            config.models = list(default_models)
+
+            prov_keys: List[str] = []
+            if self.platform == "android":
+                from .secret_store import load_android_provider_keys
+                key_map = load_android_provider_keys(self.internal_dir)
+                prov_keys = list(key_map.get(active_provider, []))
+            else:
+                env_val = self.environment.get(spec.env_key, "")
+                if env_val:
+                    prov_keys = [k.strip() for k in env_val.split(",") if k.strip()]
             config.api_keys = [
                 APIKeyEntry(
-                    key=ak.get("key", ""),
-                    models=(default_models.copy() if saved_user_models else ak.get("models", default_models)),
-                    daily_limit=ak.get("daily_limit", key_limits.get(str(index + 1), daily_limit)),
-                    model_daily_limits={**model_limits, **ak.get("model_daily_limits", {})},
+                    key=key,
+                    models=default_models.copy(),
+                    daily_limit=key_limits.get(str(i + 1), daily_limit),
+                    model_daily_limits=dict(model_limits),
                 )
-                for index, ak in enumerate(data["api_keys"])
+                for i, key in enumerate(prov_keys)
             ]
 
         # 2. Kaynak Yapılandırması
@@ -463,7 +515,6 @@ class ConfigManager:
         )
 
         # 3. Rate Limit (Önce kullanıcının arayüzden kaydettiği RPM ayarına bak)
-        user_settings = normalize_settings(self.settings_loader())
         rl = data.get("rate_limit", {})
         rpm_val = int(user_settings.get("rpm", rl.get("rpm", 12)))
         delay_val = float(user_settings.get("delay_between_requests", rl.get("delay_between_requests", 2.0)))

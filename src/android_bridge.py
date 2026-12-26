@@ -33,8 +33,8 @@ from .translation_controller import TranslationController
 from .translator import is_separator_paragraph
 from .update_checker import CHECK_INTERVAL_OPTIONS, get_interval_label
 
-_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
-_API_KEY_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$")
+_API_KEY_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{16,256}$")
 _ERR_CODE_PREFIX_RE = re.compile(r"^\[[A-Z0-9_]+\]\s*")
 _NET_ERRNOS = frozenset({
     code for name in (
@@ -289,11 +289,20 @@ class EMTBridge:
         c = cfg or self.session.get_config(reload=True)
         return [str(entry.key) for entry in getattr(c, "api_keys", ()) if getattr(entry, "key", "")]
 
+    def _active_provider(self, settings: Optional[Dict[str, Any]] = None) -> str:
+        from .ai_providers import normalize_provider_id
+        s = settings if settings is not None else (self.session.load_user_settings() or {})
+        return normalize_provider_id(s.get("ai_provider"))
+
     def _current_models(self, cfg=None) -> List[str]:
         try:
+            from .ai_providers import get_provider_spec
             c = cfg or self.session.get_config(reload=True)
             models = list(getattr(c, "models", None) or [])
-            return models if models else list(DEFAULT_GEMINI_MODELS)
+            if models:
+                return models
+            spec = get_provider_spec(getattr(c, "provider", "gemini"))
+            return list(spec.default_models)
         except Exception:
             return list(DEFAULT_GEMINI_MODELS)
 
@@ -376,9 +385,14 @@ class EMTBridge:
             with self._lock:
                 prog = dict(self._progress)
                 logs = list(self._recent_logs[-120:])
+            from .ai_providers import get_provider_spec
+            active_prov = self._active_provider(settings)
+            prov_spec = get_provider_spec(active_prov)
             return _json_ok(
                 version=__version__,
                 secret_storage_error=secret_err,
+                ai_provider=active_prov,
+                ai_provider_label=prov_spec.label,
                 ui_theme=str(settings.get("ui_theme") or "emilia"),
                 ui_reader_theme=str(settings.get("ui_reader_theme") or "same"),
                 ui_reader_font_size=int(settings.get("ui_reader_font_size") or 16),
@@ -1045,7 +1059,11 @@ class EMTBridge:
                     log=self.session.logger,
                     force=bool(force),
                     window_size=int(settings.get("speaker_window_size") or 80),
-                    thinking_level=str(settings.get("translation_thinking_level") or "low"),
+                    thinking_level=str(
+                        settings.get("speaker_thinking_level")
+                        or settings.get("translation_thinking_level")
+                        or "low"
+                    ),
                 )
             )
             if bool(settings.get("include_speakers_in_epub", True)) and state.is_complete:
@@ -1556,8 +1574,11 @@ class EMTBridge:
 
     def get_settings_snapshot(self) -> str:
         try:
+            from .ai_providers import get_provider_spec, provider_options_payload
             from .model_discovery import classify_model_tier
             settings = self.session.load_user_settings() or {}
+            active_prov = self._active_provider(settings)
+            prov_spec = get_provider_spec(active_prov)
             secret_err = ""
             try:
                 cfg = self.session.get_config(reload=True)
@@ -1602,9 +1623,15 @@ class EMTBridge:
             if model_mode not in ("quality", "quota", "custom"):
                 model_mode = "quality"
             disc_mgr = self.session.get_model_discovery_manager()
+            tr_think = str(settings.get("translation_thinking_level") or "low")
+            spk_think = str(settings.get("speaker_thinking_level") or tr_think or "low")
             return _json_ok(
                 version=__version__,
                 secret_storage_error=secret_err,
+                ai_provider=active_prov,
+                ai_provider_label=prov_spec.label,
+                custom_api_base_url=str(settings.get("custom_api_base_url") or ""),
+                provider_options=provider_options_payload(),
                 ui_theme=str(settings.get("ui_theme") or "emilia"),
                 ui_reader_theme=str(settings.get("ui_reader_theme") or "same"),
                 ui_reader_font_size=int(settings.get("ui_reader_font_size") or 16),
@@ -1618,7 +1645,8 @@ class EMTBridge:
                 auto_update_models=bool(settings.get("auto_update_models", True)),
                 auto_tag_speakers=bool(settings.get("auto_tag_speakers", False)),
                 include_speakers_in_epub=bool(settings.get("include_speakers_in_epub", True)),
-                translation_thinking_level=str(settings.get("translation_thinking_level") or "low"),
+                translation_thinking_level=tr_think,
+                speaker_thinking_level=spk_think,
                 translation_batch_chars=int(settings.get("translation_batch_chars") or 5000),
                 translation_chunk_size=int(settings.get("translation_chunk_size") or 18),
                 speaker_window_size=int(settings.get("speaker_window_size") or 80),
@@ -1626,6 +1654,26 @@ class EMTBridge:
                 model_rpms=self._model_rpms(models, rpm_val),
                 models_last_discovered_at=disc_mgr.get_last_checked_iso(),
             )
+        except Exception as exc:
+            return _json_err(str(exc))
+
+    def set_ai_provider(self, provider: str) -> str:
+        with self._lock:
+            if self._is_running:
+                return _json_err("Aktif çeviri sürerken yapay zeka sağlayıcısı değiştirilemez.", code="busy")
+        try:
+            from .ai_providers import PROVIDERS
+            norm = str(provider or "").strip().lower()
+            if norm not in PROVIDERS:
+                return _json_err("Geçersiz sağlayıcı seçimi.", code="invalid")
+            if not self.session.save_user_setting("ai_provider", norm):
+                return _json_err("Sağlayıcı kaydedilemedi.", code="save_failed")
+            cfg = self.session.get_config(reload=True)
+            models = self._current_models(cfg)
+            with self._lock:
+                if not self._is_running and models:
+                    self._progress["active_model"] = models[0]
+            return self.get_settings_snapshot()
         except Exception as exc:
             return _json_err(str(exc))
 
@@ -1668,7 +1716,8 @@ class EMTBridge:
                     added += 1
             if added == 0:
                 return _json_err("Bu API anahtarı zaten kayıtlı.", code="duplicate")
-            ok = self.session.save_user_api_key(",".join(merged))
+            provider = self._active_provider()
+            ok = self.session.save_provider_api_keys(provider, ",".join(merged))
             if not ok:
                 return _json_err("API anahtarı kaydedilemedi.", code="save_failed")
             return self.get_settings_snapshot()
@@ -1677,11 +1726,12 @@ class EMTBridge:
 
     def delete_api_key(self, index: int) -> str:
         try:
+            provider = self._active_provider()
             try:
                 cfg = self.session.get_config(reload=True)
                 keys = list(self._all_api_keys(cfg))
             except SecretStorageError:
-                ok = bool(self.session.clear_user_api_keys())
+                ok = bool(self.session.clear_provider_api_keys(provider))
                 if not ok:
                     return _json_err("Bozuk API anahtarı dosyası temizlenemedi.", code="clear_failed")
                 return self.get_settings_snapshot()
@@ -1690,11 +1740,11 @@ class EMTBridge:
                 return _json_err("Geçersiz anahtar sırası.", code="invalid_index")
             remaining = [k for i, k in enumerate(keys) if i != idx]
             if remaining:
-                ok = self.session.save_user_api_key(",".join(remaining))
+                ok = self.session.save_provider_api_keys(provider, ",".join(remaining))
                 if not ok:
                     return _json_err("API anahtarı güncellenemedi.", code="save_failed")
             else:
-                ok = bool(self.session.clear_user_api_keys())
+                ok = bool(self.session.clear_provider_api_keys(provider))
                 if not ok:
                     return _json_err("API anahtarı silinemedi.", code="clear_failed")
             return self.get_settings_snapshot()
@@ -1735,7 +1785,8 @@ class EMTBridge:
                     cleaned.append(s)
             if not cleaned:
                 return _json_err("En az bir model gerekli.", code="invalid")
-            ok = self.session.save_user_models(cleaned)
+            provider = self._active_provider()
+            ok = self.session.save_provider_models(provider, cleaned)
             if not ok:
                 return _json_err("Model listesi kaydedilemedi.", code="save_failed")
             with self._lock:
@@ -1784,6 +1835,12 @@ class EMTBridge:
                 return _json_err("Aktif çeviri sürerken modeller taranamaz.", code="busy")
         try:
             from .model_discovery import classify_model_tier
+            provider = self._active_provider()
+            if provider != "gemini":
+                return _json_err(
+                    "Otomatik model taraması yalnızca Google Gemini için desteklenir; bu sağlayıcıda 'Model Ekle' ile model ekleyebilirsiniz.",
+                    code="unsupported_provider",
+                )
             try:
                 cfg = self.session.get_config(reload=True)
             except SecretStorageError as exc:
@@ -1826,6 +1883,8 @@ class EMTBridge:
                 return _json_ok(updated=False, skipped="busy")
         try:
             settings = self.session.load_user_settings() or {}
+            if self._active_provider(settings) != "gemini":
+                return _json_ok(updated=False, skipped="non_gemini_provider")
             if not bool(settings.get("auto_update_models", True)):
                 return _json_ok(updated=False, skipped="disabled")
             disc_mgr = self.session.get_model_discovery_manager()
@@ -1854,7 +1913,8 @@ class EMTBridge:
             if clean in models:
                 return _json_err("Bu model zaten listede var.", code="duplicate")
             updated = models + [clean]
-            if not self.session.save_user_models(updated):
+            provider = self._active_provider()
+            if not self.session.save_provider_models(provider, updated):
                 return _json_err("Model kaydedilemedi.", code="save_failed")
             with self._lock:
                 if not self._is_running and updated:
@@ -1882,7 +1942,8 @@ class EMTBridge:
             if len(models) <= 1:
                 return _json_err("En az bir model listede kalmalıdır.", code="last_model")
             updated = [m for m in models if m != clean]
-            if not self.session.save_user_models(updated):
+            provider = self._active_provider()
+            if not self.session.save_provider_models(provider, updated):
                 return _json_err("Model silinemedi.", code="save_failed")
             with self._lock:
                 if not self._is_running and updated:
@@ -1900,12 +1961,17 @@ class EMTBridge:
             if self._is_running:
                 return _json_err("Aktif çeviri sürerken modeller sıfırlanamaz.", code="busy")
         try:
+            from .ai_providers import get_provider_spec
             from .model_discovery import classify_model_tier, sort_models_for_mode
             settings = self.session.load_user_settings() or {}
+            provider = self._active_provider(settings)
             mode = str(settings.get("model_mode") or "quality").lower()
             target_mode = mode if mode in ("quality", "quota") else "quality"
-            defaults = sort_models_for_mode(DEFAULT_GEMINI_MODELS, target_mode)
-            if not self.session.save_user_models(defaults):
+            if provider == "gemini":
+                defaults = sort_models_for_mode(DEFAULT_GEMINI_MODELS, target_mode)
+            else:
+                defaults = list(get_provider_spec(provider).default_models)
+            if not self.session.save_provider_models(provider, defaults):
                 return _json_err("Varsayılan modeller kaydedilemedi.", code="save_failed")
             with self._lock:
                 if not self._is_running and defaults:

@@ -548,7 +548,9 @@ class TOCManager:
         else:
             limiter = get_rate_limiter(cfg.rate_limit.rpm, cfg.rate_limit.delay_between_requests)
         post = self.services.post_json if self.services is not None else None
-        client = GeminiClient(api_mgr, limiter, post=post if post is not None else lambda *a, **kw: _post_json_sync(*a, **kw))
+        is_gemini = (getattr(api_mgr, "provider", "gemini") or "gemini") == "gemini"
+        client_post = post if (post is not None or not is_gemini) else (lambda *a, **kw: _post_json_sync(*a, **kw))
+        client = GeminiClient(api_mgr, limiter, post=client_post)
         glossary = None
         if cfg.glossary.enabled:
             try:

@@ -105,8 +105,11 @@ def normalize_turkish_punctuation(text: str) -> str:
     # Strip Japanese brackets right inside already-quoted ASCII quotes: "「...」" -> "..."
     out = re.sub(r'(["“])[「『]+', r'\1', out)
     out = re.sub(r'[」』]+(["”])', r'\1', out)
-    # Convert remaining Japanese corner brackets to standard Turkish double quotes.
-    out = out.translate(str.maketrans({"「": '"', "」": '"', "『": '"', "』": '"'}))
+    # Convert remaining Japanese / guillemet brackets to standard Turkish double quotes.
+    out = out.translate(str.maketrans({
+        "「": '"', "」": '"', "『": '"', "』": '"',
+        "《": '"', "》": '"', "«": '"', "»": '"',
+    }))
     # Fix malformed dash-before-Turkish-apostrophe collisions like "Arbalest――'in".
     out = _DASH_BEFORE_SUFFIX_RE.sub(r"\2", out)
     # Convert Japanese double horizontal bar / double em-dash to a single em-dash.

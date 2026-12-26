@@ -225,6 +225,9 @@ class PythonBridge(
     suspend fun setModelMode(mode: String): JSONObject =
         callJson("set_model_mode", mode)
 
+    suspend fun setAiProvider(provider: String): JSONObject =
+        callJson("set_ai_provider", provider)
+
     suspend fun discoverModels(force: Boolean = true): JSONObject =
         callJson("discover_models", force)
 

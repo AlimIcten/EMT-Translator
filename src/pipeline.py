@@ -1006,7 +1006,11 @@ class TranslationPipeline:
                     cancel_event=self.cancel_event,
                     log=self.logger,
                     window_size=int(user_prefs.get("speaker_window_size") or 80),
-                    thinking_level=str(user_prefs.get("translation_thinking_level") or "low"),
+                    thinking_level=str(
+                        user_prefs.get("speaker_thinking_level")
+                        or user_prefs.get("translation_thinking_level")
+                        or "low"
+                    ),
                 )
                 if int(res.get("tagged_count", 0) or 0) > 0:
                     self._invalidate_outputs(state)

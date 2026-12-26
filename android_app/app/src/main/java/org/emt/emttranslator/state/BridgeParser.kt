@@ -157,8 +157,35 @@ object BridgeParser {
                 if (v > 0) rpmsMap[k] = v
             }
         }
+        val provArr = res.optJSONArray("provider_options")
+        val provOpts = mutableListOf<ProviderOption>()
+        if (provArr != null) {
+            for (i in 0 until provArr.length()) {
+                val p = provArr.optJSONObject(i) ?: continue
+                val pid = p.optString("id", "").trim()
+                if (pid.isNotBlank()) {
+                    provOpts.add(
+                        ProviderOption(
+                            id = pid,
+                            label = p.optString("label", pid),
+                            protocol = p.optString("protocol", "openai"),
+                            defaultRpm = p.optInt("default_rpm", 30),
+                            keyHint = p.optString("key_hint", "sk-..."),
+                            docsHint = p.optString("docs_hint", ""),
+                            supportsThinking = p.optBoolean("supports_thinking", false),
+                        ),
+                    )
+                }
+            }
+        }
+        val trThink = res.optString("translation_thinking_level", "low").ifBlank { "low" }
+        val spkThink = res.optString("speaker_thinking_level", trThink).ifBlank { trThink }
         return SettingsState(
             version = res.optString("version", ""),
+            aiProvider = res.optString("ai_provider", "gemini").ifBlank { "gemini" },
+            aiProviderLabel = res.optString("ai_provider_label", "Google Gemini").ifBlank { "Google Gemini" },
+            customApiBaseUrl = res.optString("custom_api_base_url", ""),
+            providerOptions = provOpts,
             uiTheme = res.optString("ui_theme", fallbackTheme).ifBlank { fallbackTheme },
             uiReaderTheme = res.optString("ui_reader_theme", "same"),
             uiReaderFontSize = res.optInt("ui_reader_font_size", 16),
@@ -172,7 +199,8 @@ object BridgeParser {
             autoUpdateModels = res.optBoolean("auto_update_models", true),
             autoTagSpeakers = res.optBoolean("auto_tag_speakers", false),
             includeSpeakersInEpub = res.optBoolean("include_speakers_in_epub", true),
-            translationThinkingLevel = res.optString("translation_thinking_level", "low").ifBlank { "low" },
+            translationThinkingLevel = trThink,
+            speakerThinkingLevel = spkThink,
             translationBatchChars = res.optInt("translation_batch_chars", 5000).coerceIn(1500, 10000),
             translationChunkSize = res.optInt("translation_chunk_size", 18).coerceIn(6, 35),
             speakerWindowSize = res.optInt("speaker_window_size", 80).coerceIn(30, 120),

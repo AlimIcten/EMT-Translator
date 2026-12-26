@@ -150,6 +150,10 @@ class BridgeContractTest {
               "ok": true,
               "version": "2.3.0",
               "secret_storage_error": "",
+              "ai_provider": "deepseek",
+              "ai_provider_label": "DeepSeek",
+              "custom_api_base_url": "",
+              "provider_options": [{"id": "gemini", "label": "Google Gemini", "protocol": "gemini", "default_rpm": 5, "key_hint": "AIza...", "docs_hint": "aistudio.google.com", "supports_thinking": true}, {"id": "deepseek", "label": "DeepSeek", "protocol": "openai", "default_rpm": 60, "key_hint": "sk-...", "docs_hint": "platform.deepseek.com", "supports_thinking": true}],
               "ui_theme": "beatrice",
               "ui_reader_theme": "subaru",
               "ui_reader_font_size": 18,
@@ -176,6 +180,7 @@ class BridgeContractTest {
               "auto_tag_speakers": true,
               "include_speakers_in_epub": true,
               "translation_thinking_level": "minimal",
+              "speaker_thinking_level": "high",
               "translation_batch_chars": 7500,
               "translation_chunk_size": 24,
               "speaker_window_size": 100,
@@ -202,6 +207,10 @@ class BridgeContractTest {
         assertTrue(st.autoUpdateModels)
         assertTrue(st.autoTagSpeakers)
         assertEquals("minimal", st.translationThinkingLevel)
+        assertEquals("high", st.speakerThinkingLevel)
+        assertEquals("deepseek", st.aiProvider)
+        assertEquals("DeepSeek", st.aiProviderLabel)
+        assertEquals(2, st.providerOptions.size)
         assertEquals(7500, st.translationBatchChars)
         assertEquals(24, st.translationChunkSize)
         assertEquals(100, st.speakerWindowSize)

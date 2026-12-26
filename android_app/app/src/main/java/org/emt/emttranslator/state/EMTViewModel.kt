@@ -1603,17 +1603,66 @@ class EMTViewModel(
         }
     }
 
+    fun setAiProvider(provider: String) {
+        if (progress.isRunning) {
+            emitToast("Aktif çeviri sürerken sağlayıcı değiştirilemez.")
+            return
+        }
+        viewModelScope.launch {
+            val res = bridge.setAiProvider(provider)
+            if (res.optBoolean("ok", false)) {
+                applySettingsSnapshot(res)
+                val updatedModels = settings.models
+                syncIdleActiveModel(updatedModels)
+                emitToast("Sağlayıcı: ${settings.aiProviderLabel}")
+            } else {
+                emitToast(res.optString("error", "Sağlayıcı değiştirilemedi"))
+            }
+        }
+    }
+
+    fun setCustomApiBaseUrl(url: String) {
+        val clean = url.trim()
+        settings = settings.copy(customApiBaseUrl = clean)
+        viewModelScope.launch {
+            val res = bridge.saveSetting("custom_api_base_url", JSONObject.quote(clean))
+            if (res.optBoolean("ok", false)) {
+                emitToast(if (clean.isBlank()) "Özel URL temizlendi" else "Özel API URL'si kaydedildi")
+            } else {
+                emitToast(res.optString("error", "Geçersiz URL biçimi (https://... olmalı)"))
+            }
+        }
+    }
+
     fun setTranslationThinkingLevel(level: String) {
-        val norm = level.lowercase().takeIf { it in setOf("minimal", "low", "default") } ?: "low"
+        val norm = level.lowercase().takeIf { it in setOf("off", "minimal", "low", "high", "default") } ?: "low"
         settings = settings.copy(translationThinkingLevel = norm)
         viewModelScope.launch {
             bridge.saveSetting("translation_thinking_level", JSONObject.quote(norm))
             val label = when (norm) {
-                "minimal" -> "Minimal (En Hızlı)"
-                "default" -> "Varsayılan (Derin)"
+                "off" -> "Kapalı (En Hızlı)"
+                "minimal" -> "Minimal"
+                "high" -> "Yüksek (Derin)"
+                "default" -> "Model Varsayılanı"
                 else -> "Düşük (Önerilen)"
             }
-            emitToast("Düşünme seviyesi: $label")
+            emitToast("Çeviri düşünme seviyesi: $label")
+        }
+    }
+
+    fun setSpeakerThinkingLevel(level: String) {
+        val norm = level.lowercase().takeIf { it in setOf("off", "minimal", "low", "high", "default") } ?: "low"
+        settings = settings.copy(speakerThinkingLevel = norm)
+        viewModelScope.launch {
+            bridge.saveSetting("speaker_thinking_level", JSONObject.quote(norm))
+            val label = when (norm) {
+                "off" -> "Kapalı (En Hızlı)"
+                "minimal" -> "Minimal"
+                "high" -> "Yüksek (Derin)"
+                "default" -> "Model Varsayılanı"
+                else -> "Düşük (Önerilen)"
+            }
+            emitToast("Konuşmacı düşünme seviyesi: $label")
         }
     }
 
@@ -1644,12 +1693,14 @@ class EMTViewModel(
     fun resetTranslationPerformanceDefaults() {
         settings = settings.copy(
             translationThinkingLevel = "low",
+            speakerThinkingLevel = "low",
             translationBatchChars = 5000,
             translationChunkSize = 18,
             speakerWindowSize = 80,
         )
         viewModelScope.launch {
             bridge.saveSetting("translation_thinking_level", JSONObject.quote("low"))
+            bridge.saveSetting("speaker_thinking_level", JSONObject.quote("low"))
             bridge.saveSetting("translation_batch_chars", "5000")
             bridge.saveSetting("translation_chunk_size", "18")
             bridge.saveSetting("speaker_window_size", "80")

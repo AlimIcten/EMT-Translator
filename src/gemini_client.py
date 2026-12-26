@@ -188,10 +188,149 @@ def parse_numbered_response(text, expected_count, *, expected_indices=None):
     return parsed
 
 
+def post_openai_json_sync(url, api_key, payload, timeout=180.0, extra_headers=None):
+    """OpenAI-uyumlu (/chat/completions) POST isteği (Bearer auth, pooled TLS)."""
+    from .http_pool import pooled_request_bytes
+
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "EMT-Translator/3.9",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    if extra_headers:
+        headers.update(extra_headers)
+    body = json.dumps(payload).encode("utf-8")
+    try:
+        status, response_headers, response_bytes = pooled_request_bytes(
+            "POST", url, headers=headers, body=body, timeout=timeout)
+    except TimeoutError:
+        raise APITransportError(timed_out=True) from None
+    except Exception:
+        raise APITransportError() from None
+    if not 200 <= status < 300:
+        retry = next((v for k, v in response_headers.items() if k.lower() == "retry-after"), None)
+        reason = ""
+        if status in (401, 403):
+            reason = "API_KEY_INVALID"
+        elif status == 402:
+            reason = "DAILY_QUOTA_EXHAUSTED"
+        elif status == 429:
+            try:
+                err = json.loads(response_bytes).get("error", {})
+                msg_low = str(err.get("message") or "").lower() if isinstance(err, dict) else ""
+                if any(tok in msg_low for tok in ("per day", "perday", "daily", "insufficient", "balance")):
+                    reason = "DAILY_QUOTA_EXHAUSTED"
+            except (ValueError, UnicodeError, AttributeError, TypeError):
+                pass
+        raise APIHTTPError(status, parse_retry_after(retry), reason)
+    try:
+        result = json.loads(response_bytes)
+    except (ValueError, UnicodeError):
+        raise EmptyResponseError("API yanıtı geçerli JSON değil") from None
+    if not isinstance(result, dict):
+        raise EmptyResponseError("API yanıtı JSON nesnesi olmalı")
+    return result
+
+
+def _gemini_payload_to_openai(payload: dict, model_name: str, provider: str) -> dict:
+    """Standart Gemini generateContent gövdesini OpenAI /chat/completions gövdesine dönüştürür."""
+    from .ai_providers import get_provider_spec
+    spec = get_provider_spec(provider)
+    messages = []
+
+    sys_inst = payload.get("systemInstruction")
+    if isinstance(sys_inst, dict):
+        sys_parts = sys_inst.get("parts") or []
+        sys_text = "".join(str(p.get("text", "")) for p in sys_parts if isinstance(p, dict)).strip()
+        if sys_text:
+            messages.append({"role": "system", "content": sys_text})
+
+    for item in (payload.get("contents") or ()):
+        if not isinstance(item, dict):
+            continue
+        role = "assistant" if item.get("role") == "model" else "user"
+        parts = item.get("parts") or []
+        text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
+        if text:
+            messages.append({"role": role, "content": text})
+
+    gen_cfg = payload.get("generationConfig") or {}
+    max_tokens = int(gen_cfg.get("maxOutputTokens") or 8192)
+    out: dict = {
+        "model": model_name,
+        "messages": messages,
+        "max_tokens": max_tokens,
+    }
+    if "temperature" in gen_cfg and gen_cfg["temperature"] is not None:
+        out["temperature"] = float(gen_cfg["temperature"])
+
+    thinking_cfg = gen_cfg.get("thinkingConfig")
+    if spec.thinking_style == "deepseek":
+        if isinstance(thinking_cfg, dict):
+            lv = str(thinking_cfg.get("thinkingLevel") or "").strip().upper()
+            budget = thinking_cfg.get("thinkingBudget")
+            if lv in ("OFF", "DISABLED", "NONE") or budget == 0:
+                out["thinking"] = {"type": "disabled"}
+            elif lv in ("MINIMAL", "LOW"):
+                out["thinking"] = {"type": "enabled"}
+                out["reasoning_effort"] = "low"
+                out["max_tokens"] = max(max_tokens, 16384)
+            elif lv == "HIGH":
+                out["thinking"] = {"type": "enabled"}
+                out["reasoning_effort"] = "high"
+                out["max_tokens"] = max(max_tokens, 32768)
+            elif lv == "MAX":
+                out["thinking"] = {"type": "enabled"}
+                out["reasoning_effort"] = "max"
+                out["max_tokens"] = max(max_tokens, 65536)
+        else:
+            # 'default' modu: DeepSeek varsayılanı thinking=enabled (high); çıktı kesilmesin diye bütçeyi büyüt
+            out["max_tokens"] = max(max_tokens, 32768)
+    elif spec.thinking_style == "openai_reasoning" and isinstance(thinking_cfg, dict):
+        lv = str(thinking_cfg.get("thinkingLevel") or "").strip().upper()
+        if lv in ("LOW", "HIGH"):
+            out["reasoning_effort"] = lv.lower()
+
+    return out
+
+
+def _openai_response_to_gemini(data: dict) -> dict:
+    """OpenAI /chat/completions yanıtını GeminiClient/extract_text sözleşmesine dönüştürür."""
+    if "candidates" in data:
+        return data
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise EmptyResponseError("API yanıtında geçerli metin bulunamadı")
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    msg = first.get("message") if isinstance(first.get("message"), dict) else {}
+    content = str(msg.get("content") or "").strip()
+    finish_raw = str(first.get("finish_reason") or "stop").lower()
+    finish_reason = "STOP" if finish_raw in ("stop", "") else finish_raw.upper()
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    pt = int(usage.get("prompt_tokens") or 0)
+    ct = int(usage.get("completion_tokens") or 0)
+    tt = int(usage.get("total_tokens") or (pt + ct))
+    return {
+        "candidates": [
+            {
+                "content": {"parts": [{"text": content}]},
+                "finishReason": finish_reason,
+            }
+        ],
+        "usageMetadata": {
+            "promptTokenCount": pt,
+            "candidatesTokenCount": ct,
+            "totalTokenCount": tt,
+        },
+    }
+
+
 class GeminiClient:
     def __init__(self, api_manager, rate_limiter, post=None):
         self.api_manager = api_manager
         self.rate_limiter = rate_limiter
+        self._custom_post = post is not None
         self.post = post or post_json_sync
 
     async def pause_before_retry(self, attempt, cancel_event=None):
@@ -200,7 +339,61 @@ class GeminiClient:
     async def generate(self, key_config, payload, *, cancel_event=None,
                        timeout=90.0, fallback_payload=None):
         from urllib.parse import quote
+        from .ai_providers import get_provider_spec, normalize_provider_id, resolve_chat_completions_url
         from .model_discovery import default_model_rpm
+
+        provider = normalize_provider_id(getattr(self.api_manager, "provider", "gemini"))
+        spec = get_provider_spec(provider)
+
+        if spec.protocol == "openai":
+            custom_url = str(getattr(self.api_manager, "custom_base_url", "") or "")
+            url = resolve_chat_completions_url(provider, custom_url)
+            if not url:
+                raise APIHTTPError(400, reason="INVALID_BASE_URL")
+            oa_payload = _gemini_payload_to_openai(payload, key_config.model_name, provider)
+            oa_fallback = None
+            if "thinking" in oa_payload or "reasoning_effort" in oa_payload:
+                oa_fallback = {k: v for k, v in oa_payload.items() if k not in ("thinking", "reasoning_effort")}
+            extra_headers = {"HTTP-Referer": "https://github.com/AlimIcten/EMT-Translator", "X-Title": "EMT Translator"} if provider == "openrouter" else None
+            eff_timeout = max(float(timeout), 240.0 if oa_payload.get("thinking", {}).get("type") == "enabled" else 120.0)
+            pair_key = f"{provider}:{key_config.key_preview}:{key_config.model_name}"
+            pair_rpm = spec.default_rpm
+            cur_payload = oa_payload
+            for variant in range(2 if oa_fallback is not None else 1):
+                persistent = self.api_manager.budget is not None
+                if not persistent:
+                    await self.rate_limiter.acquire(cancel_event=cancel_event, pair_key=pair_key, pair_rpm=pair_rpm)
+                if cancel_event and cancel_event.is_set():
+                    raise TranslationCancelledError()
+                attempt_id = await self.api_manager.acquire_usage(key_config, cancel_event)
+                if persistent:
+                    self.rate_limiter.record_dispatch(pair_key=pair_key)
+                try:
+                    if self._custom_post:
+                        raw_data = await asyncio.to_thread(self.post, url, {"key": key_config.key}, cur_payload, eff_timeout)
+                    else:
+                        raw_data = await asyncio.to_thread(
+                            post_openai_json_sync, url, key_config.key, cur_payload, eff_timeout, extra_headers
+                        )
+                    data = _openai_response_to_gemini(raw_data)
+                    self.api_manager.record_tokens(key_config, response_tokens(data), attempt_id)
+                except APIBudgetError:
+                    raise
+                except Exception as exc:
+                    self.api_manager.record_failure(key_config, attempt_id)
+                    if isinstance(exc, APIHTTPError):
+                        if exc.status_code == 400 and not exc.invalid_key and variant == 0 and oa_fallback is not None:
+                            cur_payload = oa_fallback
+                            continue
+                        self.api_manager.apply_http_error(key_config, exc)
+                        if exc.status_code == 429:
+                            raise RateLimitError(retry_after=exc.retry_after, model=key_config.model_name) from None
+                    raise
+                self.rate_limiter.report_success()
+                if cancel_event and cancel_event.is_set():
+                    raise TranslationCancelledError()
+                return data
+
         encoded_model = quote(key_config.model_name, safe="")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{encoded_model}:generateContent"
         pair_key = f"{key_config.key_preview}:{key_config.model_name}"

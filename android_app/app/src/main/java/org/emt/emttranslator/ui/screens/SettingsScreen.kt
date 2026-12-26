@@ -101,7 +101,9 @@ fun SettingsScreen(
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale("tr", "TR")) }
     var showThemeSheet by remember { mutableStateOf(false) }
     var showReaderThemeSheet by remember { mutableStateOf(false) }
+    var showProviderSheet by remember { mutableStateOf(false) }
     var showIntervalSheet by remember { mutableStateOf(false) }
+    var customUrlDraft by remember(st.customApiBaseUrl) { mutableStateOf(st.customApiBaseUrl) }
     var showAddKeySheet by remember { mutableStateOf(false) }
     var showKeyHelpSheet by remember { mutableStateOf(false) }
     var showAddModelSheet by remember { mutableStateOf(false) }
@@ -224,6 +226,55 @@ fun SettingsScreen(
             ThinDivider()
 
             // SECTION: GEMINI API ANAHTARLARI
+            // SECTION: YAPAY ZEKA SAĞLAYICISI
+            SectionHeader("YAPAY ZEKA SAĞLAYICISI")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !vm.progress.isRunning) { showProviderSheet = true }
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Aktif Sağlayıcı", color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Spacer(Modifier.height(2.dp))
+                    val activeProvOpt = st.providerOptions.firstOrNull { it.id == st.aiProvider }
+                    val sub = buildString {
+                        append(st.aiProviderLabel)
+                        if (activeProvOpt != null && activeProvOpt.docsHint.isNotBlank()) {
+                            append(" · ")
+                            append(activeProvOpt.docsHint)
+                        }
+                    }
+                    Text(sub, color = c.accent, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                }
+                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Sağlayıcı seç", tint = c.textMuted, modifier = Modifier.size(18.dp))
+            }
+            if (st.aiProvider == "custom") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = customUrlDraft,
+                        onValueChange = { customUrlDraft = it },
+                        label = { Text("OpenAI-Uyumlu Base URL (ör. https://api.ornek.com/v1)") },
+                        singleLine = true,
+                        colors = tfColors,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    CompactPillButton(
+                        text = "Özel URL'yi Kaydet",
+                        filled = false,
+                        onClick = { vm.setCustomApiBaseUrl(customUrlDraft) },
+                    )
+                }
+            }
+            ThinDivider(Modifier.padding(top = 6.dp))
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -233,7 +284,7 @@ fun SettingsScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "GEMINI API ANAHTARLARI",
+                        text = "${st.aiProviderLabel.uppercase(Locale("tr", "TR"))} API ANAHTARLARI",
                         color = c.accent,
                         fontFamily = PlusJakartaSans,
                         fontWeight = FontWeight.SemiBold,
@@ -560,60 +611,19 @@ fun SettingsScreen(
                     lineHeight = 15.sp,
                 )
 
-                // Thinking Level 3-option selector
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Düşünme Seviyesi",
-                        color = c.text,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 13.sp,
-                    )
-                    val thinkingOptions = listOf(
-                        Triple("low", "Düşük", "Önerilen"),
-                        Triple("minimal", "Minimal", "En Hızlı"),
-                        Triple("default", "Varsayılan", "Derin"),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        thinkingOptions.forEach { (id, title, sub) ->
-                            val selected = st.translationThinkingLevel == id
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) c.accentSoft else c.surface)
-                                    .border(
-                                        1.dp,
-                                        if (selected) c.accent else c.divider,
-                                        RoundedCornerShape(10.dp),
-                                    )
-                                    .clickable { vm.setTranslationThinkingLevel(id) }
-                                    .padding(horizontal = 8.dp, vertical = 9.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Text(
-                                    text = title,
-                                    color = if (selected) c.accentSoftOn else c.text,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp,
-                                )
-                                Text(
-                                    text = sub,
-                                    color = if (selected) c.accentSoftOn else c.textMuted,
-                                    fontSize = 10.sp,
-                                )
-                            }
-                        }
-                    }
-                    val thinkingDesc = when (st.translationThinkingLevel) {
-                        "minimal" -> "En düşük gecikme ve token tüketimi; akıcı ama karmaşık sahnelerde daha az muhakeme."
-                        "default" -> "Modelin varsayılan derin düşünmesi; yavaş yanıt ve yüksek düşünme gecikmesi."
-                        else -> "Zeki modeller için dengeli: yüksek edebi kaliteyi korurken 2–3x daha hızlı yanıt."
-                    }
-                    Text(thinkingDesc, color = c.textMuted, fontSize = 11.sp, lineHeight = 15.sp)
-                }
+                // Translation Thinking Level Selector
+                ThinkingLevelSelector(
+                    title = "Çeviri Düşünme Seviyesi",
+                    selectedId = st.translationThinkingLevel,
+                    onSelect = { vm.setTranslationThinkingLevel(it) },
+                )
+
+                // Speaker Thinking Level Selector
+                ThinkingLevelSelector(
+                    title = "Konuşmacı Düşünme Seviyesi",
+                    selectedId = st.speakerThinkingLevel,
+                    onSelect = { vm.setSpeakerThinkingLevel(it) },
+                )
 
                 // Batch Chars Slider
                 var batchCharsSlider by remember(st.translationBatchChars) {
@@ -1385,6 +1395,140 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+    if (showProviderSheet) {
+        EMTModalBottomSheet(onDismissRequest = { showProviderSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "Yapay Zeka Sağlayıcısı Seç",
+                    color = c.text,
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Her sağlayıcının kendi API anahtarları ve model listesi ayrı saklanır.",
+                    color = c.textSub,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                val opts = st.providerOptions.ifEmpty {
+                    listOf(
+                        org.emt.emttranslator.state.ProviderOption("gemini", "Google Gemini", "gemini", 5, "AIza...", "aistudio.google.com", true),
+                        org.emt.emttranslator.state.ProviderOption("deepseek", "DeepSeek", "openai", 60, "sk-...", "platform.deepseek.com", true),
+                        org.emt.emttranslator.state.ProviderOption("openrouter", "OpenRouter", "openai", 30, "sk-or-...", "openrouter.ai", true),
+                        org.emt.emttranslator.state.ProviderOption("openai", "OpenAI", "openai", 30, "sk-...", "platform.openai.com", true),
+                        org.emt.emttranslator.state.ProviderOption("groq", "Groq", "openai", 10, "gsk_...", "console.groq.com", false),
+                        org.emt.emttranslator.state.ProviderOption("cerebras", "Cerebras", "openai", 30, "csk-...", "cloud.cerebras.ai", false),
+                        org.emt.emttranslator.state.ProviderOption("custom", "Özel (OpenAI Uyumlu)", "openai", 30, "sk-...", "Özel URL", false),
+                    )
+                }
+                opts.forEach { opt ->
+                    val active = opt.id == st.aiProvider
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) c.accentSoft else c.surface)
+                            .border(1.dp, if (active) c.accent else c.divider, RoundedCornerShape(10.dp))
+                            .clickable {
+                                showProviderSheet = false
+                                vm.setAiProvider(opt.id)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = opt.label,
+                                color = if (active) c.accentSoftOn else c.text,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                            )
+                            Text(
+                                text = "${opt.docsHint} · ~${opt.defaultRpm} RPM",
+                                color = if (active) c.accentSoftOn else c.textMuted,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        if (active) {
+                            Text("Aktif", color = c.accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThinkingLevelSelector(
+    title: String,
+    selectedId: String,
+    onSelect: (String) -> Unit,
+) {
+    val c = LocalEMTColors.current
+    val row1 = listOf(
+        Triple("off", "Kapalı", "En Hızlı"),
+        Triple("minimal", "Minimal", "Çok Hızlı"),
+        Triple("low", "Düşük", "Önerilen"),
+    )
+    val row2 = listOf(
+        Triple("high", "Yüksek", "Derin"),
+        Triple("default", "Varsayılan", "Model"),
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = title,
+            color = c.text,
+            fontWeight = FontWeight.Medium,
+            fontSize = 13.sp,
+        )
+        listOf(row1, row2).forEach { rowOpts ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowOpts.forEach { (id, lbl, sub) ->
+                    val selected = selectedId == id
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) c.accentSoft else c.surface)
+                            .border(
+                                1.dp,
+                                if (selected) c.accent else c.divider,
+                                RoundedCornerShape(10.dp),
+                            )
+                            .clickable { onSelect(id) }
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = lbl,
+                            color = if (selected) c.accentSoftOn else c.text,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                        )
+                        Text(
+                            text = sub,
+                            color = if (selected) c.accentSoftOn else c.textMuted,
+                            fontSize = 10.sp,
+                        )
+                    }
+                }
             }
         }
     }

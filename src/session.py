@@ -105,6 +105,18 @@ class AppSession:
         self._check_open()
         return self.store.clear_user_api_keys()
 
+    def save_provider_models(self, provider, models):
+        self._check_open()
+        return self.store.save_provider_models(provider, models)
+
+    def save_provider_api_keys(self, provider, key):
+        self._check_open()
+        return self.store.save_provider_api_keys(provider, key)
+
+    def clear_provider_api_keys(self, provider):
+        self._check_open()
+        return self.store.clear_provider_api_keys(provider)
+
     def get_glossary(self, path=None, *, lazy_patterns: bool = False):
         from .glossary import Glossary
         self._check_open()

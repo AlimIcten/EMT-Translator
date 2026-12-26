@@ -160,8 +160,22 @@ data class AppUpdateInfo(
     val notes: String,
 )
 
+data class ProviderOption(
+    val id: String,
+    val label: String,
+    val protocol: String = "openai",
+    val defaultRpm: Int = 30,
+    val keyHint: String = "sk-...",
+    val docsHint: String = "",
+    val supportsThinking: Boolean = false,
+)
+
 data class SettingsState(
     val version: String = BuildConfig.VERSION_NAME,
+    val aiProvider: String = "gemini",
+    val aiProviderLabel: String = "Google Gemini",
+    val customApiBaseUrl: String = "",
+    val providerOptions: List<ProviderOption> = emptyList(),
     val uiTheme: String = "emilia",
     val uiReaderTheme: String = "same",
     val uiReaderFontSize: Int = 16,
@@ -176,6 +190,7 @@ data class SettingsState(
     val autoTagSpeakers: Boolean = false,
     val includeSpeakersInEpub: Boolean = true,
     val translationThinkingLevel: String = "low",
+    val speakerThinkingLevel: String = "low",
     val translationBatchChars: Int = 5000,
     val translationChunkSize: Int = 18,
     val speakerWindowSize: Int = 80,
