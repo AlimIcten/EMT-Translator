@@ -52,6 +52,9 @@ from .translation_qa import (
 logger = get_logger()
 
 
+MAX_CONSECUTIVE_TRANSPORT_ERRORS = 4
+
+
 def _is_overload(exc) -> bool:
     return isinstance(exc, APIHTTPError) and 500 <= exc.status_code < 600
 
@@ -460,6 +463,8 @@ KURALLAR:
         overload_budget = max(6, len({c.model_name for c in title_mgr.model_configs}) * 2)
         title_thinking = "off" if self.thinking_level == "off" else "minimal"
         overloads = 0
+        consecutive_transport_errors = 0
+        last_error = None
         failed_models = set()
         attempt = 0
         while attempt < max_attempts:
@@ -471,6 +476,7 @@ KURALLAR:
                     exclude_models=failed_models, max_total_wait=45.0,
                 )
             except ModelCooldownError as exc:
+                last_error = exc
                 self.logger.warning(
                     "Başlık çevirisi için tüm zeki modeller yoğunluk beklemesinde (%.0fs); deneme sonlandırılıyor.",
                     exc.retry_after,
@@ -491,6 +497,7 @@ KURALLAR:
                     timeout=30.0,
                     thinking_level_override=title_thinking,
                 )
+                consecutive_transport_errors = 0
                 self.rate_limiter.report_success()
                 clean_title = translated.splitlines()[0].strip()
                 clean_title = re.sub(r"^\s*\[\d+\]\s*", "", clean_title)
@@ -505,6 +512,8 @@ KURALLAR:
                     return format_fixed_turkish_title(chapter_key, clean_title)
                 return clean_title
             except RateLimitError as exc:
+                consecutive_transport_errors = 0
+                last_error = exc
                 if key_cfg._cooldown_until <= time.monotonic():
                     title_mgr.mark_rate_limited(key_cfg, cooldown=max(60.0, exc.retry_after))
                 if title_mgr.has_immediately_ready_pair():
@@ -516,13 +525,20 @@ KURALLAR:
                     delay = min(wait_s, 3.0)
             except (TranslationCancelledError, APIBudgetError):
                 raise
-            except APIPairUnavailableError:
+            except APIPairUnavailableError as exc:
+                last_error = exc
                 delay = min(delay, 0.25)
             except TranslationError as e:
+                last_error = e
                 self._notify(f"API Uyarısı ({key_cfg.model_name}): {e.message[:110]}")
                 delay = _overload_switch_delay(e, delay)
                 if isinstance(e, APITransportError):
+                    consecutive_transport_errors += 1
                     failed_models.add(key_cfg.model_name)
+                    if consecutive_transport_errors >= MAX_CONSECUTIVE_TRANSPORT_ERRORS:
+                        raise APITransportError(timed_out=e.timed_out)
+                else:
+                    consecutive_transport_errors = 0
                 if _is_overload(e) and overloads < overload_budget:
                     overloads += 1
                     await self._sleep_Responsive(delay, cancel_event)
@@ -530,6 +546,8 @@ KURALLAR:
             except AllKeysExhaustedError:
                 raise
             except Exception as e:
+                consecutive_transport_errors = 0
+                last_error = e
                 failed_models.add(key_cfg.model_name)
                 self.logger.warning(f"Başlık çeviri hatası ({key_cfg.model_name}): {e}")
 
@@ -537,7 +555,8 @@ KURALLAR:
             if attempt < max_attempts:
                 await self._sleep_Responsive(delay, cancel_event)
 
-        raise TranslationError('TITLE_TRANSLATION_FAILED', 'Başlık çevirisi tüm denemelerde başarısız oldu')
+        detail = f": {last_error}" if last_error is not None else ""
+        raise TranslationError('TITLE_TRANSLATION_FAILED', f'Başlık çevirisi tüm denemelerde başarısız oldu{detail}')
 
     async def _translate_chunk(
         self,
@@ -583,6 +602,7 @@ KURALLAR:
         max_attempts = max(8, max(len(self.api_manager.model_configs), len(self.api_manager.keys) * 2))
         overload_budget = self._overload_budget()
         overloads = 0
+        consecutive_transport_errors = 0
         failed_models = set()
         last_error = None
         last_qa_issues: Set[str] = set()
@@ -618,6 +638,7 @@ KURALLAR:
                     temperature=retry_temp,
                     cancel_event=cancel_event,
                 )
+                consecutive_transport_errors = 0
                 self.rate_limiter.report_success()
                 total_tokens += tokens
 
@@ -682,6 +703,7 @@ KURALLAR:
                 return results
 
             except RateLimitError as e:
+                consecutive_transport_errors = 0
                 last_error = e
                 if key_cfg._cooldown_until <= time.monotonic():
                     self.api_manager.mark_rate_limited(key_cfg, cooldown=max(60.0, e.retry_after))
@@ -709,7 +731,12 @@ KURALLAR:
                 self._notify(f"API Uyarısı ({key_cfg.model_name}): {e.message[:110]}")
                 delay = _overload_switch_delay(e, delay)
                 if isinstance(e, APITransportError):
+                    consecutive_transport_errors += 1
                     failed_models.add(key_cfg.model_name)
+                    if consecutive_transport_errors >= MAX_CONSECUTIVE_TRANSPORT_ERRORS:
+                        raise APITransportError(timed_out=e.timed_out)
+                else:
+                    consecutive_transport_errors = 0
                 if _is_overload(e) and overloads < overload_budget:
                     # 5xx sunucu yoğunluğu ayrı ve daha uzun bir payla sınırlanır;
                     # kalite/boş yanıt deneme hakkını tüketmez.
@@ -718,6 +745,7 @@ KURALLAR:
                     continue
 
             except EmptyResponseError as e:
+                consecutive_transport_errors = 0
                 last_error = e
                 failed_models.add(key_cfg.model_name)
                 self.logger.warning(f"Eksik/Boş yanıt ({key_cfg.model_name}), tekrar deneniyor: {e}")
@@ -726,6 +754,7 @@ KURALLAR:
                 raise
 
             except Exception as e:
+                consecutive_transport_errors = 0
                 last_error = e
                 failed_models.add(key_cfg.model_name)
                 self.logger.warning(f"Beklenmeyen çeviri hatası ({key_cfg.model_name}): {e}")

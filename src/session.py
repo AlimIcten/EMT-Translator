@@ -176,7 +176,11 @@ class AppSession:
             "unknown_requests": 0,
             "is_disabled": False,
             "cooldown_seconds": 0,
+            "effective_cooldown_seconds": 0,
             "blocked_models_count": 0,
+            "block_reason": "",
+            "status_code": "active",
+            "status_label": "Aktif",
             "requests": 0,
             "tokens": 0,
         }
@@ -203,7 +207,11 @@ class AppSession:
             "unknown_requests": 0,
             "is_disabled": False,
             "cooldown_seconds": 0,
+            "effective_cooldown_seconds": 0,
             "blocked_models_count": 0,
+            "block_reason": "",
+            "status_code": "active",
+            "status_label": "Aktif",
             "requests": 0,
             "tokens": 0,
         })

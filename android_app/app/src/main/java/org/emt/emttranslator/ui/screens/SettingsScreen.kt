@@ -301,6 +301,13 @@ fun SettingsScreen(
                 )
             } else {
                 st.apiKeys.forEach { k ->
+                    val statusTint = when (k.statusCode) {
+                        "active" -> c.success
+                        "cooldown", "partial_blocked" -> c.warning
+                        "daily_quota", "billing_empty", "auth_invalid", "disabled" -> c.danger
+                        else -> c.textMuted
+                    }
+                    val isTestingThis = vm.testingKeyIndex == k.index
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -312,7 +319,29 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(k.label, color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(k.label, color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                }
+                                Spacer(Modifier.height(3.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(statusTint.copy(alpha = 0.14f))
+                                        .border(1.dp, statusTint.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = k.statusLabel.ifBlank { "Aktif" },
+                                        color = statusTint,
+                                        fontFamily = PlusJakartaSans,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = "Bugün ${numFmt.format(k.dailyRequests)}/${numFmt.format(k.dailyLimit)} istek · ${numFmt.format(k.dailyTokens)} token",
                                     color = c.textSub,
@@ -321,18 +350,39 @@ fun SettingsScreen(
                                 val statusParts = buildList {
                                     add("Toplam ${numFmt.format(k.totalRequests)} istek · ${numFmt.format(k.totalTokens)} token")
                                     if (k.failedRequests > 0) add("${numFmt.format(k.failedRequests)} hatalı")
-                                    if (k.isDisabled) add("Engelli")
-                                    else if (k.cooldownSeconds > 0) add("${k.cooldownSeconds}s beklemede")
-                                    if (k.blockedModelsCount > 0) add("${k.blockedModelsCount} model beklemede")
                                 }
                                 Text(
                                     text = statusParts.joinToString(" · "),
-                                    color = if (k.isDisabled || k.blockedModelsCount > 0) c.warning else c.textMuted,
+                                    color = if (k.failedRequests > 0) c.warning else c.textMuted,
                                     fontSize = 11.sp,
                                 )
                             }
-                            IconButton(onClick = { deleteKeyConfirm = k }) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Sil", tint = c.danger, modifier = Modifier.size(18.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (isTestingThis) {
+                                    Box(
+                                        modifier = Modifier.size(36.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = c.accent,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                } else {
+                                    CompactPillButton(
+                                        text = "Test Et",
+                                        filled = false,
+                                        enabled = (vm.testingKeyIndex == null && !vm.progress.isRunning),
+                                        onClick = { vm.testApiKey(k.index) },
+                                    )
+                                }
+                                IconButton(onClick = { deleteKeyConfirm = k }) {
+                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Sil", tint = c.danger, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                         Spacer(Modifier.height(4.dp))
@@ -340,7 +390,7 @@ fun SettingsScreen(
                         LinearProgressIndicator(
                             progress = { frac },
                             modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
-                            color = c.accent,
+                            color = if (k.statusCode == "active") c.accent else statusTint,
                             trackColor = c.divider,
                             drawStopIndicator = {},
                         )
@@ -350,7 +400,7 @@ fun SettingsScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                 ) {
                     CompactPillButton(
-                        text = "API Engellerini Sıfırla",
+                        text = "API Engellerini ve Beklemeleri Sıfırla",
                         filled = false,
                         onClick = { vm.reenableApiBlocks() },
                     )

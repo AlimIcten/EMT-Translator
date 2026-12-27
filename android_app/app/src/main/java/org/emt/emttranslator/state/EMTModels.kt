@@ -25,6 +25,14 @@ data class TranslationProgressInfo(
     val activeSource: String = "",
     val activeArc: Int = 0,
     val activeRange: String = "",
+    val outcome: String = "",
+    val errorCategory: String = "",
+    val errorSummary: String = "",
+    val suggestedAction: String = "",
+    val cooldownSeconds: Int = 0,
+    val sharedQuotaSuspected: Boolean = false,
+    val completedChapters: Int = 0,
+    val totalChapters: Int = 0,
 )
 
 data class TocChapterItem(
@@ -145,7 +153,11 @@ data class MaskedApiKey(
     val unknownRequests: Int = 0,
     val isDisabled: Boolean = false,
     val cooldownSeconds: Int = 0,
+    val effectiveCooldownSeconds: Int = 0,
     val blockedModelsCount: Int = 0,
+    val blockReason: String = "",
+    val statusCode: String = "active",
+    val statusLabel: String = "Aktif",
 )
 
 data class IntervalOption(

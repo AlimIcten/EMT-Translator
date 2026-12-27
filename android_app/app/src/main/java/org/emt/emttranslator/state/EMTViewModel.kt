@@ -60,6 +60,8 @@ class EMTViewModel(
     var rangeInput by mutableStateOf(cachedResume.chapterKey)
     var isCancelling by mutableStateOf(false)
         private set
+    var testingKeyIndex by mutableStateOf<Int?>(null)
+        private set
 
     // Independent Chapters (TOC) state
     var tocSource by mutableStateOf("syosetu")
@@ -477,12 +479,22 @@ class EMTViewModel(
             if (!res.optBoolean("ok", false)) {
                 fgServiceToken?.let { TranslationForegroundService.finish(app, it) }
                 fgServiceToken = null
+                val errMsg = res.optString("error", "Çeviri başlatılamadı")
+                val errCat = res.optString("category", res.optString("code", ""))
+                val suggested = res.optString("suggested_action", "")
+                val coolSec = res.optInt("cooldown_seconds", 0)
+                val badge = if (errCat == "daily_quota") "KOTA DOLDU" else "HATA"
                 progress = progress.copy(
                     isRunning = false,
-                    badge = "HATA",
-                    status = res.optString("error", "Çeviri başlatılamadı"),
+                    badge = badge,
+                    status = errMsg,
+                    outcome = "failed",
+                    errorCategory = errCat,
+                    errorSummary = errMsg,
+                    suggestedAction = suggested,
+                    cooldownSeconds = coolSec,
                 )
-                emitToast(res.optString("error", "Çeviri başlatılamadı"))
+                emitToast(errMsg)
             }
         }
         return true
@@ -530,13 +542,20 @@ class EMTViewModel(
                 fgServiceToken = null
                 val notifTitle = when (finalProg.badge) {
                     "TAMAMLANDI" -> "Çeviri Tamamlandı"
+                    "KISMİ" -> "Çeviri Kısmen Tamamlandı"
+                    "KOTA DOLDU" -> "API Kotası Doldu"
                     "DURDURULDU" -> "Çeviri Durduruldu"
-                    else -> "Çeviri Hatası"
+                    else -> "Çeviri Başarısız"
                 }
-                TranslationForegroundService.showFinishedNotification(app, notifTitle, finalProg.status)
+                val notifBody = finalProg.errorSummary.ifBlank { finalProg.status }
+                TranslationForegroundService.showFinishedNotification(app, notifTitle, notifBody)
+                if (finalProg.badge in setOf("HATA", "KOTA DOLDU", "KISMİ")) {
+                    emitToast(notifBody)
+                }
                 refreshResume()
                 refreshTocList()
                 refreshLibrary()
+                loadSettings()
             }
         }
     }
@@ -1512,13 +1531,43 @@ class EMTViewModel(
 
     fun reenableApiBlocks() {
         viewModelScope.launch {
-            val res = bridge.reenableApiBlocks()
+            val res = bridge.reenableApiBlocks(clearCooldowns = true)
             if (res.optBoolean("ok", false)) {
                 val n = res.optInt("reopened", 0)
-                emitToast(if (n > 0) "$n model/anahtar engeli kaldırıldı" else "Kaldırılacak engel yok")
+                emitToast(if (n > 0) "$n engel/bekleme temizlendi" else "Kaldırılacak engel veya bekleme yok")
+                if (!progress.isRunning && progress.badge in setOf("HATA", "KOTA DOLDU")) {
+                    progress = progress.copy(
+                        badge = "HAZIR",
+                        outcome = "",
+                        errorCategory = "",
+                        errorSummary = "",
+                        suggestedAction = "",
+                        cooldownSeconds = 0,
+                        sharedQuotaSuspected = false,
+                        status = "API engelleri temizlendi; tekrar başlatabilirsiniz.",
+                    )
+                }
                 loadSettings()
             } else {
                 emitToast(res.optString("error", "Engeller sıfırlanamadı"))
+            }
+        }
+    }
+
+    fun testApiKey(index: Int) {
+        if (testingKeyIndex != null || progress.isRunning) return
+        testingKeyIndex = index
+        viewModelScope.launch {
+            try {
+                val res = bridge.testApiKey(index)
+                if (res.optBoolean("ok", false)) {
+                    emitToast(res.optString("message", "Test tamamlandı"))
+                    loadSettings()
+                } else {
+                    emitToast(res.optString("error", "Anahtar test edilemedi"))
+                }
+            } finally {
+                testingKeyIndex = null
             }
         }
     }

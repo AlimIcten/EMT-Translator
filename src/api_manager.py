@@ -8,9 +8,9 @@ diğer modellere geçmez; sorun yaşandığında sırasıyla alt sıradaki model
 
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from threading import Event, RLock
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .config import DEFAULT_GEMINI_MODELS
 from .exceptions import (AllKeysExhaustedError, ModelCooldownError,
@@ -42,7 +42,7 @@ class APIKeySlot:
         return f"...{self.key[-4:]}" if len(self.key) > 4 else "***"
 
     def _check_day_reset(self):
-        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        today = datetime.now(timezone.utc).date()
         if self._day_start is None or self._day_start < today:
             self.daily_requests = 0
             self._day_start = today
@@ -113,6 +113,9 @@ class APIKeyManager:
     OVERLOAD_BASE_COOLDOWN = 15.0
     OVERLOAD_MAX_COOLDOWN = 300.0
     DAILY_QUOTA_COOLDOWN = 1800.0
+    BILLING_COOLDOWN = 1800.0
+    BAD_REQUEST_COOLDOWN = 600.0
+    SHARED_QUOTA_WINDOW_SECONDS = 5.0
 
     def __init__(
         self,
@@ -142,6 +145,9 @@ class APIKeyManager:
         self.rotate_keys = bool(rotate_keys)
         self._model_key_cursor: Dict[str, int] = {}
         self._slot_indices: Dict[int, int] = {id(slot): idx for idx, slot in enumerate(self.slots)}
+        self._last_error_reasons: Dict[str, str] = {}
+        self._recent_daily_429: Dict[str, List[Tuple[float, str]]] = {}
+        self.shared_quota_suspected: bool = False
 
         self._build_configs()
 
@@ -281,13 +287,88 @@ class APIKeyManager:
 
         self._update_active_configs()
 
+    def _resolve_pair_rpm(self, model_name: str, pair_rpm: Optional[int] = None) -> Optional[int]:
+        if pair_rpm is not None:
+            return pair_rpm
+        if self.provider != "gemini":
+            from .ai_providers import get_provider_spec
+            return get_provider_spec(self.provider).default_rpm
+        from .model_discovery import default_model_rpm
+        return default_model_rpm(model_name)
+
+    def _use_per_key_pacing(self, pair_rpm: Optional[int]) -> bool:
+        return self.budget is not None and (
+            len(self.slots) > 1 or self.provider != "gemini"
+        )
+
+    def _provider_key_delay(self) -> float:
+        default_delay = 1.5 if self.provider == "gemini" else 0.3
+        if self.budget is not None:
+            try:
+                policy_delay = float(self.budget.initial_policy.get("delay", default_delay))
+                return max(0.0, min(policy_delay, default_delay))
+            except (TypeError, ValueError, AttributeError):
+                pass
+        return default_delay
+
+    def _raise_exhausted(self):
+        category, message, cooldown_s = self.diagnose_exhaustion()
+        raise AllKeysExhaustedError(
+            message,
+            category=category,
+            cooldown_seconds=cooldown_s,
+            shared_quota_suspected=self.shared_quota_suspected,
+        )
+
+    def diagnose_exhaustion(self) -> Tuple[str, str, float]:
+        """Return (category, turkish_message, min_cooldown_seconds) from budget & memory state."""
+        from .api_budget import _REASON_PRIORITY, format_duration_tr
+
+        reasons: List[str] = []
+        cooldowns: List[float] = []
+        with self._usage_lock:
+            configs_snapshot = list(self.model_configs)
+            mem_reasons = dict(self._last_error_reasons)
+            now_mono = time.monotonic()
+            for c in configs_snapshot:
+                if c._cooldown_until > now_mono:
+                    cooldowns.append(c._cooldown_until - now_mono)
+                if c.slot._cooldown_until > now_mono:
+                    cooldowns.append(c.slot._cooldown_until - now_mono)
+                if c.model_name in self._cooldown_models and self._cooldown_models[c.model_name] > now_mono:
+                    cooldowns.append(self._cooldown_models[c.model_name] - now_mono)
+
+        if self.budget is not None and configs_snapshot:
+            try:
+                snaps = self.budget.selection_snapshot([
+                    (c.key, c.model_name, c.slot.daily_limit, c.daily_limit, self._resolve_pair_rpm(c.model_name))
+                    for c in configs_snapshot
+                ])
+                for snap in snaps:
+                    r = snap.get("key_reason") or snap.get("pair_reason") or ""
+                    if r:
+                        reasons.append(r)
+                    elif snap.get("disabled"):
+                        reasons.append("disabled")
+                    if snap.get("cooldown_wait", 0.0) > 0:
+                        cooldowns.append(float(snap["cooldown_wait"]))
+            except Exception:
+                pass
+
+        for c in configs_snapshot:
+            r = mem_reasons.get(f"pair:{id(c.slot)}:{c.model_name}") or mem_reasons.get(f"key:{id(c.slot)}") or ""
+            if r:
+                reasons.append(r)
+
+        min_cool = min(cooldowns) if cooldowns else 0.0
+        category = _dominant_exhaustion_category(reasons)
+        message = _format_exhaustion_message(category, min_cool, self.shared_quota_suspected, format_duration_tr)
+        return category, message, min_cool
+
     def get_next(self, is_fallback: bool = False, exclude_models: Optional[Set[str]] = None) -> ModelConfig:
         """Kullanılabilir ilk anahtar/modeli kullanıcının katı öncelik sırasıyla seçer.
 
-        ``is_fallback`` uyumluluk için korunur; sıralamayı değiştirmez. Eski
-        "önce lite olmayanlar" kuralı, 503 sırasında aynı ağır modeli tekrar
-        tekrar seçip listedeki diğer modelleri atlıyordu. Hata alan çift/model
-        cooldown'a girdiği için sıradaki uygun model zaten kendiliğinden seçilir.
+        ``is_fallback`` uyumluluk için korunur; sıralamayı değiştirmez.
         ``exclude_models`` ise boş/çevrilmemiş yanıt veya taşıma hatası veren
         modelleri aynı deneme turunda atlayıp diğer modellere geçmek için kullanılır.
         """
@@ -299,7 +380,7 @@ class APIKeyManager:
                 remaining = self._cooldown_remaining()
                 if remaining > 0:
                     raise ModelCooldownError(remaining)
-                raise AllKeysExhaustedError("Tüm API anahtarları ve modeller tükendi.")
+                self._raise_exhausted()
 
             candidates = self._active_configs
             if exclude_models:
@@ -312,29 +393,50 @@ class APIKeyManager:
                 top_priority = candidates[0].priority_index
                 same_tier = [c for c in candidates if c.priority_index == top_priority]
                 if len(same_tier) > 1:
-                    pool = same_tier
+                    model_name = same_tier[0].model_name
+                    cursor = self._model_key_cursor.get(model_name, 0) % len(self.slots)
+                    pool_entries: List[Tuple[ModelConfig, bool, float, int]] = []
                     if self.budget is not None:
-                        from .model_discovery import default_model_rpm
-                        waits = self.budget.pair_rpm_waits([
-                            (c.key, c.model_name, default_model_rpm(c.model_name))
-                            for c in same_tier
-                        ])
-                        ready_now = [c for c, w in zip(same_tier, waits) if w <= 0.0]
-                        if ready_now:
-                            pool = ready_now
+                        snaps = self.budget.selection_snapshot(
+                            [
+                                (
+                                    c.key,
+                                    c.model_name,
+                                    c.slot.daily_limit,
+                                    c.daily_limit,
+                                    self._resolve_pair_rpm(c.model_name),
+                                )
+                                for c in same_tier
+                            ],
+                            per_key_pacing=self._use_per_key_pacing(self._resolve_pair_rpm(model_name)),
+                            key_delay=self._provider_key_delay(),
+                        )
+                        ready_entries = []
+                        waits = []
+                        for c, snap in zip(same_tier, snaps):
+                            w = max(float(snap["pair_rpm_wait"]), float(snap["key_delay_wait"]))
+                            waits.append(w)
+                            if w <= 0.0:
+                                idx = self._slot_indices.get(id(c.slot), 0)
+                                ratio = float(snap["daily_used"]) / max(1, int(snap["daily_limit"]))
+                                ready_entries.append((c, bool(snap["half_open"]), ratio, (idx - cursor) % len(self.slots)))
+                        if ready_entries:
+                            pool_entries = ready_entries
                         else:
-                            # Tüm anahtarlar bu modelin RPM penceresindeyse 2. modele düşme;
+                            # Tüm anahtarlar bu modelin RPM/delay penceresindeyse 2. modele düşme;
                             # en erken açılacak anahtarı bekle.
                             min_idx = min(range(len(same_tier)), key=lambda i: waits[i])
                             selected = same_tier[min_idx]
-                            pool = []
-                    if pool:
-                        cursor = self._model_key_cursor.get(pool[0].model_name, 0) % len(self.slots)
-                        rotated = next(
-                            (c for c in pool if self._slot_indices.get(id(c.slot), 0) >= cursor),
-                            pool[0],
-                        )
-                        selected = rotated
+                    else:
+                        for c in same_tier:
+                            c.slot._check_day_reset()
+                            idx = self._slot_indices.get(id(c.slot), 0)
+                            ratio = float(c.slot.daily_requests) / max(1, int(c.slot.daily_limit))
+                            pool_entries.append((c, False, ratio, (idx - cursor) % len(self.slots)))
+
+                    if pool_entries:
+                        pool_entries.sort(key=lambda item: (item[1], item[2], item[3]))
+                        selected = pool_entries[0][0]
 
             self._current = selected
             return self._current
@@ -374,18 +476,19 @@ class APIKeyManager:
                 self._refresh_cooldowns()
 
     def mark_rate_limited(self, config: Optional[ModelConfig] = None, cooldown: float = 60.0,
-                          reason: str = "429 Kota/Limit"):
+                          reason: str = "429 Kota/Limit", *, budget_reason: str = "rpm_limit"):
         with self._usage_lock:
             target = config or self._current
         if not target:
             return
         if self.budget is not None:
-            self.budget.block(target.key, target.model_name, seconds=cooldown)
+            self.budget.block(target.key, target.model_name, seconds=cooldown, reason=budget_reason)
         with self._usage_lock:
             target._cooldown_until = max(
                 target._cooldown_until,
                 time.monotonic() + max(0.0, cooldown),
             )
+            self._last_error_reasons[f"pair:{id(target.slot)}:{target.model_name}"] = budget_reason
         self._update_active_configs()
         self.logger.warning(
             "%s: '%s' (%s) %.0fs beklemeye alındı; sıradaki modele geçiliyor.",
@@ -395,20 +498,28 @@ class APIKeyManager:
             cooldown,
         )
 
-    async def acquire_usage(self, config, cancel_event=None):
+    async def acquire_usage(self, config, cancel_event=None, *, pair_rpm: Optional[int] = None):
         """Reserve the persistent budget without holding a lock while waiting."""
         if self.budget is None:
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError()
             return self.confirm_usage(config)
-        from .model_discovery import default_model_rpm
-        pair_rpm = default_model_rpm(config.model_name)
+        eff_pair_rpm = self._resolve_pair_rpm(config.model_name, pair_rpm)
+        per_key_pacing = self._use_per_key_pacing(eff_pair_rpm)
+        key_delay = self._provider_key_delay()
         while True:
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError()
             attempt, wait, unavailable = self.budget.reserve(
-                config.key, config.model_name, config.slot.daily_limit, config.daily_limit,
-                cancel_event, pair_rpm=pair_rpm)
+                config.key,
+                config.model_name,
+                config.slot.daily_limit,
+                config.daily_limit,
+                cancel_event,
+                pair_rpm=eff_pair_rpm,
+                per_key_pacing=per_key_pacing,
+                key_delay=key_delay,
+            )
             if unavailable:
                 raise APIPairUnavailableError()
             if attempt is not None:
@@ -416,33 +527,35 @@ class APIKeyManager:
                 return attempt
             # Bekleme RPM/gecikmeden değil de bu çiftin başka bir iş tarafından
             # cooldown'a alınmasından kaynaklanıyorsa hemen yeni model seçtir.
-            ready, _ = self.budget.availability([
-                (config.key, config.model_name, config.slot.daily_limit, config.daily_limit)
-            ])[0]
-            if not ready:
+            self_snap = self.budget.selection_snapshot(
+                [(config.key, config.model_name, config.slot.daily_limit, config.daily_limit, eff_pair_rpm)],
+                per_key_pacing=per_key_pacing,
+                key_delay=key_delay,
+            )[0]
+            if not self_snap["ready"]:
                 self._update_active_configs()
                 raise APIPairUnavailableError()
             # Aynı modelde başka bir anahtar hemen hazırsa beklemeden ona geç.
-            # Yalnızca BU çiftin kendi pair_rpm kotası dolduysa kardeş anahtara geç;
-            # bekleme global RPM/gecikmeden kaynaklanıyorsa burada uyuyup bekle.
-            if self.rotate_keys and len(self.slots) > 1 and pair_rpm is not None:
-                self_pair_wait = self.budget.pair_rpm_waits([
-                    (config.key, config.model_name, pair_rpm)
-                ])[0]
-                if self_pair_wait > 0.0:
-                    self._update_active_configs()
-                    with self._usage_lock:
-                        siblings = [
-                            c for c in self._active_configs
-                            if c.model_name == config.model_name and c.key != config.key
-                        ]
-                    if siblings:
-                        sib_waits = self.budget.pair_rpm_waits([
-                            (c.key, c.model_name, default_model_rpm(c.model_name))
+            if self.rotate_keys and len(self.slots) > 1 and (
+                self_snap["pair_rpm_wait"] > 0.0 or self_snap["key_delay_wait"] > 0.0
+            ):
+                self._update_active_configs()
+                with self._usage_lock:
+                    siblings = [
+                        c for c in self._active_configs
+                        if c.model_name == config.model_name and c.key != config.key
+                    ]
+                if siblings:
+                    sib_snaps = self.budget.selection_snapshot(
+                        [
+                            (c.key, c.model_name, c.slot.daily_limit, c.daily_limit, self._resolve_pair_rpm(c.model_name))
                             for c in siblings
-                        ])
-                        if any(w <= 0.0 for w in sib_waits):
-                            raise APIPairUnavailableError()
+                        ],
+                        per_key_pacing=per_key_pacing,
+                        key_delay=key_delay,
+                    )
+                    if any(s["pair_rpm_wait"] <= 0.0 and s["key_delay_wait"] <= 0.0 for s in sib_snaps):
+                        raise APIPairUnavailableError()
             await interruptible_sleep(min(wait, 0.5), cancel_event)
 
     def confirm_usage(self, config: Optional[ModelConfig] = None, *, reserved=False):
@@ -505,7 +618,7 @@ class APIKeyManager:
                 pair._cooldown_until = max(pair._cooldown_until, until)
         if self.budget is not None:
             for pair in matching_pairs:
-                self.budget.block(pair.key, model_name, seconds=cooldown)
+                self.budget.block(pair.key, model_name, seconds=cooldown, reason="server_overload")
         self._update_active_configs()
         self.logger.warning(
             "HTTP %s (sunucu yoğun): '%s' tüm anahtarlarda %.0fs beklemeye alındı "
@@ -514,29 +627,96 @@ class APIKeyManager:
         return cooldown
 
     def apply_http_error(self, config: ModelConfig, error):
-        """Kalıcı hatalı çift yeniden seçilmez; diğer anahtarlar korunur."""
+        """Kalıcı/geçici HTTP hatalarını kategori ve uygun cooldown ile bütçeye işler."""
         if error.transient and 500 <= error.status_code < 600:
             self.mark_model_overloaded(config.model_name, error.retry_after, error.status_code)
             return
         if error.transient:
             if getattr(error, "daily_quota_exhausted", False):
-                cooldown = max(error.retry_after, self.DAILY_QUOTA_COOLDOWN)
+                now_mono = time.monotonic()
+                with self._usage_lock:
+                    events = [
+                        (ts, k) for ts, k in self._recent_daily_429.get(config.model_name, [])
+                        if now_mono - ts <= self.SHARED_QUOTA_WINDOW_SECONDS
+                    ]
+                    events.append((now_mono, config.key))
+                    self._recent_daily_429[config.model_name] = events
+                    distinct_keys = {k for _, k in events}
+                    if len(distinct_keys) >= 2 and not self.shared_quota_suspected:
+                        self.shared_quota_suspected = True
+                        self.logger.warning(
+                            "Birden fazla anahtar '%s' modelinde peş peşe günlük kota (429) aldı; "
+                            "aynı proje/kota sınırını paylaşıyor olabilirler.",
+                            config.model_name,
+                        )
+                if self.provider == "gemini":
+                    from .api_budget import seconds_until_next_pacific_midnight
+                    clock_now = self.budget.clock() if self.budget is not None else time.time()
+                    base_cooldown = seconds_until_next_pacific_midnight(clock_now)
+                else:
+                    base_cooldown = self.DAILY_QUOTA_COOLDOWN
+                cooldown = max(error.retry_after, base_cooldown)
                 reason = "HTTP 429 Günlük Kota"
+                b_reason = "daily_quota"
             else:
                 cooldown = max(
                     error.retry_after, 60.0 if error.status_code == 429 else 5.0)
                 reason = f"HTTP {error.status_code}"
-            self.mark_rate_limited(config, cooldown=cooldown, reason=reason)
+                b_reason = "rpm_limit" if error.status_code == 429 else "server_overload"
+            self.mark_rate_limited(config, cooldown=cooldown, reason=reason, budget_reason=b_reason)
+        elif getattr(error, "billing_insufficient", False) or error.status_code == 402:
+            if self.budget is not None:
+                self.budget.block(
+                    config.key,
+                    config.model_name,
+                    seconds=self.BILLING_COOLDOWN,
+                    whole_key=True,
+                    reason="billing_empty",
+                )
+            with self._usage_lock:
+                config.slot._cooldown_until = max(
+                    config.slot._cooldown_until,
+                    time.monotonic() + self.BILLING_COOLDOWN,
+                )
+                self._last_error_reasons[f"key:{id(config.slot)}"] = "billing_empty"
+            self.logger.warning(
+                "HTTP 402 (bakiye yetersiz): anahtar (%s) %.0fs beklemeye alındı.",
+                config.key_preview,
+                self.BILLING_COOLDOWN,
+            )
         elif error.status_code == 401 or error.invalid_key:
             if self.budget is not None:
-                self.budget.block(config.key, config.model_name, disabled=True, whole_key=True)
+                self.budget.block(config.key, config.model_name, disabled=True, whole_key=True, reason="auth_invalid")
             with self._usage_lock:
                 config.slot.is_active = False
-        else:
+                self._last_error_reasons[f"key:{id(config.slot)}"] = "auth_invalid"
+        elif error.status_code == 404:
             if self.budget is not None:
-                self.budget.block(config.key, config.model_name, disabled=True)
+                self.budget.block(config.key, config.model_name, disabled=True, reason="model_not_found")
             with self._usage_lock:
                 config.is_active = False
+                self._last_error_reasons[f"pair:{id(config.slot)}:{config.model_name}"] = "model_not_found"
+        elif error.status_code == 400:
+            if self.budget is not None:
+                self.budget.block(
+                    config.key,
+                    config.model_name,
+                    seconds=self.BAD_REQUEST_COOLDOWN,
+                    reason="bad_request",
+                )
+            with self._usage_lock:
+                config._cooldown_until = max(
+                    config._cooldown_until,
+                    time.monotonic() + self.BAD_REQUEST_COOLDOWN,
+                )
+                self._last_error_reasons[f"pair:{id(config.slot)}:{config.model_name}"] = "bad_request"
+        else:
+            cat = getattr(error, "error_category", "disabled")
+            if self.budget is not None:
+                self.budget.block(config.key, config.model_name, disabled=True, reason=cat)
+            with self._usage_lock:
+                config.is_active = False
+                self._last_error_reasons[f"pair:{id(config.slot)}:{config.model_name}"] = cat
         self._update_active_configs()
 
     def mark_exhausted(self, config: Optional[ModelConfig] = None):
@@ -559,7 +739,7 @@ class APIKeyManager:
         )
 
         if remaining == 0 and cooldown_left <= 0:
-            raise AllKeysExhaustedError("Kullanılabilir hiçbir API anahtarı/model kombinasyonu kalmadı.")
+            self._raise_exhausted()
 
     def get_stats(self) -> Dict:
         self._update_active_configs()
@@ -581,3 +761,156 @@ class APIKeyManager:
             stats.update(total_requests=shared["requests"], total_tokens=shared["tokens"],
                          failed_requests=shared["failed"], unknown_usage_requests=shared["unknown"])
         return stats
+
+
+def _dominant_exhaustion_category(reasons: List[str]) -> str:
+    cleaned = [r for r in reasons if r]
+    if not cleaned:
+        return "exhausted"
+    unique = set(cleaned)
+    if unique == {"auth_invalid"}:
+        return "auth_invalid"
+    if unique == {"billing_empty"}:
+        return "billing_empty"
+    if unique == {"model_not_found"}:
+        return "model_not_found"
+    if "daily_quota" in unique and (cleaned.count("daily_quota") * 2 >= len(cleaned) or unique <= {"daily_quota", "rpm_limit", "server_overload"}):
+        return "daily_quota"
+    if unique <= {"rpm_limit", "server_overload"}:
+        return "rpm_limit" if "rpm_limit" in unique else "overloaded"
+    if "auth_invalid" in unique:
+        return "auth_invalid"
+    if "billing_empty" in unique:
+        return "billing_empty"
+    if "model_not_found" in unique:
+        return "model_not_found"
+    return "mixed"
+
+
+def _format_exhaustion_message(
+    category: str,
+    min_cooldown_seconds: float,
+    shared_quota_suspected: bool,
+    format_dur,
+) -> str:
+    wait_txt = f" En erken açılma: ~{format_dur(min_cooldown_seconds)}." if min_cooldown_seconds > 0 else ""
+    if category == "auth_invalid":
+        return "Tüm API anahtarları geçersiz veya yetkisiz (HTTP 401/403). Ayarlar'dan anahtarlarınızı kontrol edin."
+    if category == "billing_empty":
+        return f"API hesabınızda bakiye/kredi yetersiz (HTTP 402). Bakiye ekledikten sonra engelleri sıfırlayıp tekrar deneyin.{wait_txt}"
+    if category == "model_not_found":
+        return "Seçili modeller bu sağlayıcıda bulunamadı (HTTP 404). Ayarlar'dan model listesini güncelleyin."
+    if category == "daily_quota":
+        hint = " Birden fazla anahtarınız aynı proje/kota sınırına takılıyor olabilir." if shared_quota_suspected else ""
+        return f"Tüm anahtarların günlük API kotası doldu.{wait_txt}{hint}"
+    if category == "rpm_limit":
+        return f"API hız sınırına takıldı; kısa süre sonra tekrar deneyin.{wait_txt}"
+    if category == "overloaded":
+        return f"API sunucusu geçici olarak çok yoğun.{wait_txt}"
+    return f"Kullanılabilir API anahtarı veya model kalmadı. Ayarlar'dan anahtar durumunu kontrol edin.{wait_txt}"
+
+
+def preflight_api_pool(config, data_dir) -> Dict[str, Any]:
+    """Pure local check (0 network calls) verifying the key/model pool before starting a job."""
+    from .api_budget import APIBudget, format_duration_tr
+
+    entries = [e for e in getattr(config, "api_keys", ()) if getattr(e, "key", "")]
+    models = list(getattr(config, "models", ()) or ())
+    if not entries:
+        return {
+            "ok": False,
+            "ready_count": 0,
+            "total_count": 0,
+            "min_cooldown_seconds": 0.0,
+            "category": "no_api_key",
+            "message": "Önce Ayarlar'dan en az bir API anahtarı ekleyin.",
+            "suggested_action": "open_settings",
+        }
+    if not models:
+        return {
+            "ok": False,
+            "ready_count": 0,
+            "total_count": 0,
+            "min_cooldown_seconds": 0.0,
+            "category": "no_model",
+            "message": "Önce Ayarlar'dan en az bir model ekleyin.",
+            "suggested_action": "open_settings",
+        }
+
+    candidates = []
+    for entry in entries:
+        entry_models = list(getattr(entry, "models", ()) or models)
+        limits = getattr(entry, "model_daily_limits", {}) or {}
+        for m in entry_models:
+            candidates.append((entry.key, m, int(entry.daily_limit), int(limits.get(m, entry.daily_limit))))
+
+    if not candidates:
+        return {
+            "ok": False,
+            "ready_count": 0,
+            "total_count": 0,
+            "min_cooldown_seconds": 0.0,
+            "category": "no_model",
+            "message": "Kullanılabilir anahtar/model eşleşmesi yok.",
+            "suggested_action": "open_settings",
+        }
+
+    try:
+        budget = APIBudget(data_dir)
+        snaps = budget.selection_snapshot(candidates)
+    except Exception:
+        # Don't block startup if budget read itself throws; runtime check will handle it cleanly.
+        return {
+            "ok": True,
+            "ready_count": len(candidates),
+            "total_count": len(candidates),
+            "min_cooldown_seconds": 0.0,
+            "category": "",
+            "message": "",
+            "suggested_action": "",
+        }
+
+    ready_count = sum(1 for s in snaps if s["ready"])
+    total_count = len(snaps)
+    if ready_count > 0:
+        return {
+            "ok": True,
+            "ready_count": ready_count,
+            "total_count": total_count,
+            "min_cooldown_seconds": 0.0,
+            "category": "",
+            "message": "",
+            "suggested_action": "",
+        }
+
+    cooldowns = [float(s["cooldown_wait"]) for s in snaps if float(s["cooldown_wait"]) > 0]
+    min_cool = min(cooldowns) if cooldowns else 0.0
+    reasons = [
+        (s.get("key_reason") or s.get("pair_reason") or ("disabled" if s.get("disabled") else "daily_quota"))
+        for s in snaps
+    ]
+    category = _dominant_exhaustion_category(reasons)
+
+    # Short cooldowns (< 5 min, e.g. 45s RPM/503) are allowed to start and wait automatically.
+    if min_cool > 0 and min_cool < 300.0:
+        return {
+            "ok": True,
+            "ready_count": 0,
+            "total_count": total_count,
+            "min_cooldown_seconds": min_cool,
+            "category": category,
+            "message": f"Tüm anahtarlar kısa beklemede (~{format_duration_tr(min_cool)}); açılınca otomatik devam edilecek.",
+            "suggested_action": "",
+        }
+
+    suggested = "open_settings" if category in ("auth_invalid", "model_not_found") else "reenable_blocks"
+    message = _format_exhaustion_message(category, min_cool, False, format_duration_tr)
+    return {
+        "ok": False,
+        "ready_count": 0,
+        "total_count": total_count,
+        "min_cooldown_seconds": min_cool,
+        "category": category,
+        "message": message,
+        "suggested_action": suggested,
+    }

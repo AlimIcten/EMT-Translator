@@ -135,7 +135,7 @@ class GeminiIntegration(IsolatedFixtures):
         self.assertEqual(self.manager.get_stats()['failed_requests'], 2)
 
     async def test_permanent_statuses_disable_pair_without_cooldown(self):
-        for status in (400, 403, 404):
+        for status in (403, 404):
             with self.subTest(status=status):
                 key = self.manager.get_next()
                 with patch('src.translator._post_json_sync', side_effect=APIHTTPError(status)) as post:
@@ -143,7 +143,17 @@ class GeminiIntegration(IsolatedFixtures):
                         await self.translator._call_gemini('p', 's', key)
                 self.assertFalse(key.is_active)
                 self.assertEqual(key._cooldown_until, 0)
-                self.assertEqual(post.call_count, 2 if status == 400 else 1)
+                self.assertEqual(post.call_count, 1)
+
+        # HTTP 400 after fallback applies a 10-minute soft cooldown instead of permanent disable.
+        with self.subTest(status=400):
+            key = self.manager.get_next()
+            with patch('src.translator._post_json_sync', side_effect=APIHTTPError(400)) as post:
+                with self.assertRaises(APIHTTPError):
+                    await self.translator._call_gemini('p', 's', key)
+            self.assertTrue(key.is_active)
+            self.assertGreater(key._cooldown_until, 0)
+            self.assertEqual(post.call_count, 2)
 
     async def test_invalid_key_disables_all_models_on_that_slot(self):
         key = self.manager.get_next()

@@ -137,10 +137,11 @@ class ErrorHandlingFixesTests(TestCase):
 
             # Yalnızca 1. bölüm çekilmeli; kota/model tükendiği için 2-5 çekilmemeli.
             self.assertEqual(fetched, ['1'])
-            # Bildirim "Kota Doldu" olarak kalmalı, "Çeviri Tamamlandı" ile ezilmemeli.
+            # Bildirim "API Hatası" olarak kalmalı, "Çeviri Tamamlandı" ile ezilmemeli.
             self.assertEqual(pipe.bg_manager.finish_notification.call_count, 1)
             kwargs = pipe.bg_manager.finish_notification.call_args.kwargs
-            self.assertIn('Kota Doldu', kwargs['title'])
+            self.assertIn('API Hatası', kwargs['title'])
+            self.assertNotIn('Tamamlandı', kwargs['title'])
             self.assertFalse(kwargs['success'])
 
     def test_zero_completed_range_does_not_claim_success_in_notification(self):

@@ -67,8 +67,18 @@ class EmptyResponseError(GeminiResponseError):
 
 class AllKeysExhaustedError(APIError):
     """Tanımlı tüm API anahtarlarının günlük kotası tükendi."""
-    def __init__(self, message: str = "Tüm API anahtarlarının günlük kotası doldu"):
+    def __init__(
+        self,
+        message: str = "Tüm API anahtarlarının günlük kotası doldu",
+        *,
+        category: str = "exhausted",
+        cooldown_seconds: float = 0.0,
+        shared_quota_suspected: bool = False,
+    ):
         self.message = message
+        self.category = str(category or "exhausted")
+        self.cooldown_seconds = max(0.0, float(cooldown_seconds or 0.0))
+        self.shared_quota_suspected = bool(shared_quota_suspected)
         super().__init__(message)
 
 
@@ -99,17 +109,42 @@ class APIHTTPError(TranslationError):
         self.status_code = status_code
         self.retry_after = max(0.0, retry_after)
         self.reason = str(reason or "")
-        self.invalid_key = self.reason == "API_KEY_INVALID"
+        self.invalid_key = (self.reason == "API_KEY_INVALID" or status_code == 401)
+        self.billing_insufficient = (status_code == 402 or self.reason == "BILLING_INSUFFICIENT")
+        self.permission_denied = (status_code == 403 and not self.invalid_key)
         self.daily_quota_exhausted = (status_code == 429 and self.reason == "DAILY_QUOTA_EXHAUSTED")
         self.transient = status_code in (408, 429) or 500 <= status_code < 600
         code = {400: "MODEL_BAD_REQUEST", 401: "API_AUTH_FAILED",
+                402: "BILLING_INSUFFICIENT",
                 403: "API_PERMISSION_DENIED", 404: "MODEL_NOT_FOUND",
                 429: "API_RATE_LIMIT"}.get(status_code, "HTTP_ERROR")
         if 500 <= status_code < 600:
             code = "MODEL_OVERLOADED"
+        if self.billing_insufficient:
+            code = "BILLING_INSUFFICIENT"
         if self.invalid_key:
             code = "API_AUTH_FAILED"
         super().__init__(code, f"API HTTP {status_code}")
+
+    @property
+    def error_category(self) -> str:
+        if self.invalid_key:
+            return "auth_invalid"
+        if self.billing_insufficient:
+            return "billing_empty"
+        if self.daily_quota_exhausted:
+            return "daily_quota"
+        if self.status_code == 429:
+            return "rpm_limit"
+        if self.status_code == 404:
+            return "model_not_found"
+        if 500 <= self.status_code < 600:
+            return "server_overload"
+        if self.status_code == 403:
+            return "auth_invalid"
+        if self.status_code == 400:
+            return "bad_request"
+        return "http_error"
 
 
 class APITransportError(TranslationError):

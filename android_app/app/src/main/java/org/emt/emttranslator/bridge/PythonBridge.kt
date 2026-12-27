@@ -204,8 +204,11 @@ class PythonBridge(
     suspend fun deleteApiKey(index: Int): JSONObject =
         callJson("delete_api_key", index)
 
-    suspend fun reenableApiBlocks(): JSONObject =
-        callJson("reenable_api_blocks")
+    suspend fun reenableApiBlocks(clearCooldowns: Boolean = true): JSONObject =
+        callJson("reenable_api_blocks", clearCooldowns)
+
+    suspend fun testApiKey(index: Int): JSONObject =
+        callJson("test_api_key", index)
 
     suspend fun saveModels(models: List<String>): JSONObject {
         val arr = JSONArray()

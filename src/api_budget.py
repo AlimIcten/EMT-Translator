@@ -1,17 +1,83 @@
 """Persistent, process-safe local API budgets. No keys or request text on disk."""
 from contextlib import contextmanager
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import math
 from pathlib import Path
 import time
+from typing import Optional
 import uuid
 
 from .config import _atomic_write_json, _settings_write_lock
 from .settings_coordinator import configuration_guard
 from .exceptions import APIBudgetError, ConfigValidationError
+
+
+def _us_pacific_dst_bounds(year: int):
+    """Return (dst_start_utc, dst_end_utc) for US Pacific Time (post-2007 rules)."""
+    mar1 = date(year, 3, 1)
+    second_sun_mar = mar1 + timedelta(days=((6 - mar1.weekday()) % 7) + 7)
+    dst_start_utc = datetime(second_sun_mar.year, second_sun_mar.month, second_sun_mar.day, 10, 0, tzinfo=timezone.utc)
+    nov1 = date(year, 11, 1)
+    first_sun_nov = nov1 + timedelta(days=(6 - nov1.weekday()) % 7)
+    dst_end_utc = datetime(first_sun_nov.year, first_sun_nov.month, first_sun_nov.day, 9, 0, tzinfo=timezone.utc)
+    return dst_start_utc, dst_end_utc
+
+
+def _pacific_offset_hours(utc_dt: datetime) -> int:
+    start, end = _us_pacific_dst_bounds(utc_dt.year)
+    return -7 if start <= utc_dt < end else -8
+
+
+def seconds_until_next_pacific_midnight(
+    now: Optional[float] = None,
+    *,
+    buffer_seconds: float = 120.0,
+    min_seconds: float = 300.0,
+) -> float:
+    """Return seconds until next 00:00 America/Los_Angeles without tzdata/zoneinfo."""
+    ts = time.time() if now is None else float(now)
+    utc_dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+    pt_dt = utc_dt + timedelta(hours=_pacific_offset_hours(utc_dt))
+    next_pt_date = pt_dt.date() + timedelta(days=1)
+    probe_utc = datetime(next_pt_date.year, next_pt_date.month, next_pt_date.day, 8, 0, tzinfo=timezone.utc)
+    offset_hours = _pacific_offset_hours(probe_utc)
+    next_midnight_utc = datetime(
+        next_pt_date.year, next_pt_date.month, next_pt_date.day, tzinfo=timezone.utc
+    ) - timedelta(hours=offset_hours)
+    raw = (next_midnight_utc - utc_dt).total_seconds() + max(0.0, float(buffer_seconds))
+    upper = 86400.0 + max(0.0, float(buffer_seconds))
+    return max(float(min_seconds), min(upper, raw))
+
+
+def format_duration_tr(seconds: float) -> str:
+    """Format remaining cooldown seconds into a compact Turkish string."""
+    total = max(0, int(math.ceil(float(seconds or 0))))
+    if total <= 0:
+        return "0s"
+    if total < 60:
+        return f"{total}s"
+    minutes, _ = divmod(total + 59, 60) if total >= 3600 else divmod(total, 60)
+    if total < 3600:
+        return f"{minutes} dk"
+    hours = total // 3600
+    rem_min = (total % 3600) // 60
+    if rem_min > 0:
+        return f"{hours}s {rem_min}dk"
+    return f"{hours}s"
+
+
+_REASON_PRIORITY = {
+    "auth_invalid": 100,
+    "billing_empty": 90,
+    "daily_quota": 80,
+    "model_not_found": 70,
+    "bad_request": 60,
+    "rpm_limit": 50,
+    "server_overload": 40,
+}
 
 
 @contextmanager
@@ -71,6 +137,12 @@ class APIBudget:
                     or not all(cls._number(n) for n in entry["window"])
                 ):
                     raise ValueError("invalid pair window")
+                if "reason" in entry and (not isinstance(entry["reason"], str) or len(entry["reason"]) > 64):
+                    raise ValueError("invalid reason")
+                if "last" in entry and entry["last"] is not None and not cls._number(entry["last"]):
+                    raise ValueError("invalid last timestamp")
+                if "half_open" in entry and type(entry["half_open"]) is not bool:
+                    raise ValueError("invalid half_open flag")
         if not isinstance(data["pending"], dict):
             raise ValueError("invalid pending requests")
         for attempt in data["pending"].values():
@@ -149,7 +221,96 @@ class APIBudget:
                     waits.append(0.0)
             return waits
 
-    def reserve(self, key, model, key_limit=2000, pair_limit=2000, cancel_event=None, *, pair_rpm=None):
+    def selection_snapshot(
+        self,
+        candidates,
+        *,
+        per_key_pacing: bool = False,
+        key_delay: Optional[float] = None,
+    ):
+        """Single locked read returning rotation & health metrics for each candidate.
+
+        Each candidate is (key, model, key_limit, pair_limit[, pair_rpm]).
+        """
+        with self._transaction(write=False) as data:
+            now = self.clock()
+            today = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+            policy = data["policy"]
+            eff_delay = (
+                max(0.0, float(key_delay))
+                if key_delay is not None
+                else min(float(policy["delay"]), 1.5)
+            )
+            results = []
+            for cand in candidates:
+                key, model, key_limit, pair_limit = cand[:4]
+                pair_rpm = cand[4] if len(cand) > 4 else None
+                key_id, pair_id = self.identifiers(key, model)
+                k_entry = data["keys"].get(key_id)
+                p_entry = data["pairs"].get(pair_id)
+
+                k_disabled = bool(k_entry["disabled"]) if k_entry else False
+                p_disabled = bool(p_entry["disabled"]) if p_entry else False
+                k_until = float(k_entry["until"]) if k_entry else 0.0
+                p_until = float(p_entry["until"]) if p_entry else 0.0
+                k_daily = int(k_entry["daily"]) if (k_entry and k_entry["day"] == today) else 0
+                p_daily = int(p_entry["daily"]) if (p_entry and p_entry["day"] == today) else 0
+                cooldown_wait = max(0.0, k_until - now, p_until - now)
+
+                limit_hit = (k_daily >= key_limit) or (p_daily >= pair_limit)
+                ready = (not k_disabled) and (not p_disabled) and (not limit_hit) and cooldown_wait == 0.0
+
+                pair_rpm_wait = 0.0
+                if pair_rpm is not None and pair_rpm > 0 and p_entry:
+                    win = sorted(t for t in (p_entry.get("window") or ()) if now - t < 60)
+                    if len(win) >= pair_rpm:
+                        pair_rpm_wait = max(0.0, 60.0 - (now - win[-pair_rpm]))
+
+                key_delay_wait = 0.0
+                last_used = None
+                if k_entry and k_entry.get("last") is not None:
+                    last_used = float(k_entry["last"])
+                    if per_key_pacing and eff_delay > 0:
+                        elapsed = now - last_used
+                        if elapsed < 0:
+                            key_delay_wait = eff_delay
+                        elif elapsed < eff_delay:
+                            key_delay_wait = eff_delay - elapsed
+
+                k_reason = str(k_entry.get("reason") or "") if k_entry else ""
+                p_reason = str(p_entry.get("reason") or "") if p_entry else ""
+                reason = k_reason or p_reason
+                half_open = bool((k_entry and k_entry.get("half_open")) or (p_entry and p_entry.get("half_open")))
+                results.append({
+                    "ready": ready,
+                    "cooldown_wait": cooldown_wait,
+                    "pair_rpm_wait": pair_rpm_wait,
+                    "key_delay_wait": key_delay_wait,
+                    "daily_used": k_daily,
+                    "pair_daily_used": p_daily,
+                    "daily_limit": key_limit,
+                    "last_used": last_used,
+                    "half_open": half_open,
+                    "disabled": k_disabled or p_disabled,
+                    "key_disabled": k_disabled,
+                    "reason": reason,
+                    "key_reason": k_reason,
+                    "pair_reason": p_reason,
+                })
+            return results
+
+    def reserve(
+        self,
+        key,
+        model,
+        key_limit=2000,
+        pair_limit=2000,
+        cancel_event=None,
+        *,
+        pair_rpm=None,
+        per_key_pacing: bool = False,
+        key_delay: Optional[float] = None,
+    ):
         """Return (attempt_id, wait, unavailable); reserve immediately before POST."""
         with self._transaction(cancel_event=cancel_event) as data:
             now = self.clock()
@@ -160,23 +321,44 @@ class APIBudget:
             # in the window and no extra budget is made available.
             data["window"] = sorted(t for t in data["window"] if now - t < 60)
             policy = data["policy"]
-            if len(data["window"]) >= policy["rpm"]:
-                wait = max(wait, 60 - (now - data["window"][-policy["rpm"]]))
-            if data["last"] is not None:
-                wait = max(wait, policy["delay"] - (now - data["last"]))
             key_id, pair_id = self.identifiers(key, model)
+            key_entry = self._account(data["keys"], key_id, now)
             pair_entry = self._account(data["pairs"], pair_id, now)
+
+            if per_key_pacing:
+                eff_delay = (
+                    max(0.0, float(key_delay))
+                    if key_delay is not None
+                    else min(float(policy["delay"]), 1.5)
+                )
+                key_last = key_entry.get("last")
+                if eff_delay > 0 and key_last is not None:
+                    elapsed = now - key_last
+                    if elapsed < 0:
+                        wait = max(wait, eff_delay)
+                    elif elapsed < eff_delay:
+                        wait = max(wait, eff_delay - elapsed)
+            else:
+                if len(data["window"]) >= policy["rpm"]:
+                    wait = max(wait, 60 - (now - data["window"][-policy["rpm"]]))
+                if data["last"] is not None:
+                    wait = max(wait, policy["delay"] - (now - data["last"]))
+
             pair_window = sorted(t for t in (pair_entry.get("window") or ()) if now - t < 60)
             pair_entry["window"] = pair_window
             if pair_rpm is not None and pair_rpm > 0 and len(pair_window) >= pair_rpm:
                 wait = max(wait, 60 - (now - pair_window[-pair_rpm]))
             if wait > 0:
                 return None, min(wait, 300.0), False
-            for table, identity in ((data["keys"], key_id), (data["pairs"], pair_id)):
-                entry = self._account(table, identity, now)
+
+            for entry in (key_entry, pair_entry):
                 entry["daily"] += 1
                 entry["requests"] += 1
                 entry["unknown"] += 1
+                if entry.get("reason") and entry["until"] <= now and not entry["disabled"]:
+                    entry["half_open"] = True
+            if per_key_pacing:
+                key_entry["last"] = now
             pair_entry["window"].append(now)
             data["last"] = now
             data["window"].append(now)
@@ -195,7 +377,8 @@ class APIBudget:
             attempt = data["pending"].pop(attempt_id, None)
             if attempt is None:
                 return
-            today = datetime.fromtimestamp(self.clock(), timezone.utc).date().isoformat()
+            now = self.clock()
+            today = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
             for table, identity in ((data["keys"], attempt["key"]), (data["pairs"], attempt["pair"])):
                 entry = table[identity]
                 if tokens is not None:
@@ -205,8 +388,13 @@ class APIBudget:
                     entry["unknown"] -= 1
                 if failed:
                     entry["failed"] += 1
+                    entry.pop("half_open", None)
+                else:
+                    entry.pop("half_open", None)
+                    if entry["until"] <= now and not entry["disabled"]:
+                        entry.pop("reason", None)
 
-    def block(self, key, model, *, seconds=0, disabled=False, whole_key=False):
+    def block(self, key, model, *, seconds=0, disabled=False, whole_key=False, reason: str = ""):
         key_id, pair_id = self.identifiers(key, model)
         with self._transaction() as data:
             now = self.clock()
@@ -214,22 +402,43 @@ class APIBudget:
                                   key_id if whole_key else pair_id, now)
             entry["until"] = max(entry["until"], now + max(0, seconds))
             entry["disabled"] = entry["disabled"] or disabled
+            if reason:
+                entry["reason"] = str(reason)[:64]
 
-    def reenable(self, candidates):
-        """Explicitly reopen configured keys/pairs; keep all usage and cooldowns.
+    def reenable(self, candidates, *, clear_cooldowns: bool = False):
+        """Explicitly reopen configured keys/pairs; keep all usage counters.
 
-        Unlisted pairs stay disabled even when their shared key is reopened.
-        Existing managers retain their in-memory error state until the next job.
+        When ``clear_cooldowns`` is False (default), only disabled flags are
+        flipped so callers preserve Retry-After / quota cooldowns. When True,
+        active cooldown timestamps and stored failure reasons are also cleared.
+        Unlisted pairs stay untouched.
         """
         identities = [self.identifiers(key, model) for key, model in candidates]
         changed = 0
         with self._transaction() as data:
+            now = self.clock()
             for table, selected in ((data["keys"], {k for k, _ in identities}),
                                     (data["pairs"], {p for _, p in identities})):
                 for identity in selected:
                     entry = table.get(identity)
-                    if entry is not None and entry["disabled"]:
+                    if entry is None:
+                        continue
+                    modified = False
+                    if entry["disabled"]:
                         entry["disabled"] = False
+                        modified = True
+                    if "reason" in entry and (clear_cooldowns or entry["until"] <= now):
+                        entry.pop("reason", None)
+                        modified = True
+                    if clear_cooldowns:
+                        if entry["until"] > 0.0:
+                            if entry["until"] > now:
+                                modified = True
+                            entry["until"] = 0.0
+                        if "half_open" in entry:
+                            entry.pop("half_open", None)
+                            modified = True
+                    if modified:
                         changed += 1
         return changed
 
@@ -243,41 +452,104 @@ class APIBudget:
     def _format_key_usage_summary(self, data, now, today, key, models=()):
         key_id, _ = self.identifiers(key, "")
         entry = data["keys"].get(key_id)
-        if entry is None:
-            return {
-                "daily_requests": 0,
-                "daily_tokens": 0,
-                "total_requests": 0,
-                "total_tokens": 0,
-                "failed_requests": 0,
-                "unknown_requests": 0,
-                "is_disabled": False,
-                "cooldown_seconds": 0,
-                "blocked_models_count": 0,
-                "requests": 0,
-                "tokens": 0,
-            }
-        same_day = entry["day"] == today
-        daily_requests = int(entry["daily"]) if same_day else 0
-        daily_tokens = int(entry.get("daily_tokens", 0)) if same_day else 0
-        total_requests = int(entry["requests"])
-        total_tokens = int(entry["tokens"])
+        if entry is not None:
+            same_day = entry["day"] == today
+            daily_requests = int(entry["daily"]) if same_day else 0
+            daily_tokens = int(entry.get("daily_tokens", 0)) if same_day else 0
+            total_requests = int(entry["requests"])
+            total_tokens = int(entry["tokens"])
+            failed_requests = int(entry["failed"])
+            unknown_requests = int(entry["unknown"])
+            is_disabled = bool(entry["disabled"])
+            key_cooldown = max(0, int(math.ceil(entry["until"] - now)))
+            key_reason = str(entry.get("reason") or "") if (is_disabled or key_cooldown > 0) else ""
+        else:
+            daily_requests = 0
+            daily_tokens = 0
+            total_requests = 0
+            total_tokens = 0
+            failed_requests = 0
+            unknown_requests = 0
+            is_disabled = False
+            key_cooldown = 0
+            key_reason = ""
+
+        models_list = list(models or ())
         blocked_models = 0
-        for model in (models or ()):
+        pair_reasons = []
+        pair_cooldowns = []
+        for model in models_list:
             _, pair_id = self.identifiers(key, model)
             pair_entry = data["pairs"].get(pair_id)
-            if pair_entry and (pair_entry["disabled"] or pair_entry["until"] > now):
+            if not pair_entry:
+                continue
+            p_disabled = bool(pair_entry["disabled"])
+            p_cool = max(0, int(math.ceil(pair_entry["until"] - now)))
+            if p_disabled or p_cool > 0:
                 blocked_models += 1
+                p_reason = str(pair_entry.get("reason") or "")
+                if p_reason:
+                    pair_reasons.append(p_reason)
+                if p_cool > 0:
+                    pair_cooldowns.append(p_cool)
+
+        all_models_blocked = bool(models_list) and blocked_models >= len(models_list)
+        dominant_pair_reason = ""
+        if pair_reasons:
+            dominant_pair_reason = max(pair_reasons, key=lambda r: _REASON_PRIORITY.get(r, 10))
+        block_reason = key_reason or (dominant_pair_reason if blocked_models > 0 else "")
+
+        effective_cooldown = key_cooldown
+        if effective_cooldown == 0 and all_models_blocked and pair_cooldowns:
+            effective_cooldown = min(pair_cooldowns)
+
+        if is_disabled:
+            if key_reason == "auth_invalid":
+                status_code, status_label = "auth_invalid", "Geçersiz Anahtar (401)"
+            else:
+                status_code, status_label = "disabled", "Engelli"
+        elif key_cooldown > 0:
+            if key_reason == "billing_empty":
+                status_code = "billing_empty"
+                status_label = f"Bakiye Yetersiz (402) · {format_duration_tr(key_cooldown)}"
+            elif key_reason == "daily_quota":
+                status_code = "daily_quota"
+                status_label = f"Günlük Kota Doldu · {format_duration_tr(key_cooldown)}"
+            else:
+                status_code = "cooldown"
+                status_label = f"Beklemede · {format_duration_tr(key_cooldown)}"
+        elif all_models_blocked:
+            if dominant_pair_reason == "daily_quota":
+                status_code = "daily_quota"
+                suffix = f" · {format_duration_tr(effective_cooldown)}" if effective_cooldown > 0 else ""
+                status_label = f"Günlük Kota Doldu{suffix}"
+            elif dominant_pair_reason == "model_not_found":
+                status_code, status_label = "disabled", "Model Bulunamadı (404)"
+            elif effective_cooldown > 0:
+                status_code = "cooldown"
+                status_label = f"Beklemede · {format_duration_tr(effective_cooldown)}"
+            else:
+                status_code, status_label = "disabled", "Tüm Modeller Engelli"
+        elif blocked_models > 0:
+            status_code = "partial_blocked"
+            status_label = f"Kısmen Beklemede ({blocked_models}/{len(models_list)} model)"
+        else:
+            status_code, status_label = "active", "Aktif"
+
         return {
             "daily_requests": daily_requests,
             "daily_tokens": daily_tokens,
             "total_requests": total_requests,
             "total_tokens": total_tokens,
-            "failed_requests": int(entry["failed"]),
-            "unknown_requests": int(entry["unknown"]),
-            "is_disabled": bool(entry["disabled"]),
-            "cooldown_seconds": max(0, int(math.ceil(entry["until"] - now))),
+            "failed_requests": failed_requests,
+            "unknown_requests": unknown_requests,
+            "is_disabled": is_disabled,
+            "cooldown_seconds": key_cooldown,
+            "effective_cooldown_seconds": effective_cooldown,
             "blocked_models_count": blocked_models,
+            "block_reason": block_reason,
+            "status_code": status_code,
+            "status_label": status_label,
             "requests": daily_requests,
             "tokens": total_tokens,
         }

@@ -211,18 +211,26 @@ def post_openai_json_sync(url, api_key, payload, timeout=180.0, extra_headers=No
     if not 200 <= status < 300:
         retry = next((v for k, v in response_headers.items() if k.lower() == "retry-after"), None)
         reason = ""
-        if status in (401, 403):
+        msg_low = ""
+        try:
+            err = json.loads(response_bytes).get("error", {})
+            msg_low = str(err.get("message") or "").lower() if isinstance(err, dict) else ""
+        except (ValueError, UnicodeError, AttributeError, TypeError):
+            msg_low = ""
+        if status == 401:
             reason = "API_KEY_INVALID"
+        elif status == 403:
+            if any(tok in msg_low for tok in ("billing", "balance", "credit", "insufficient")):
+                reason = "BILLING_INSUFFICIENT"
+            else:
+                reason = "API_KEY_INVALID"
         elif status == 402:
-            reason = "DAILY_QUOTA_EXHAUSTED"
+            reason = "BILLING_INSUFFICIENT"
         elif status == 429:
-            try:
-                err = json.loads(response_bytes).get("error", {})
-                msg_low = str(err.get("message") or "").lower() if isinstance(err, dict) else ""
-                if any(tok in msg_low for tok in ("per day", "perday", "daily", "insufficient", "balance")):
-                    reason = "DAILY_QUOTA_EXHAUSTED"
-            except (ValueError, UnicodeError, AttributeError, TypeError):
-                pass
+            if any(tok in msg_low for tok in ("per day", "perday", "daily")):
+                reason = "DAILY_QUOTA_EXHAUSTED"
+            elif any(tok in msg_low for tok in ("balance", "insufficient", "credit")):
+                reason = "BILLING_INSUFFICIENT"
         raise APIHTTPError(status, parse_retry_after(retry), reason)
     try:
         result = json.loads(response_bytes)
@@ -365,7 +373,7 @@ class GeminiClient:
                     await self.rate_limiter.acquire(cancel_event=cancel_event, pair_key=pair_key, pair_rpm=pair_rpm)
                 if cancel_event and cancel_event.is_set():
                     raise TranslationCancelledError()
-                attempt_id = await self.api_manager.acquire_usage(key_config, cancel_event)
+                attempt_id = await self.api_manager.acquire_usage(key_config, cancel_event, pair_rpm=pair_rpm)
                 if persistent:
                     self.rate_limiter.record_dispatch(pair_key=pair_key)
                 try:
@@ -408,7 +416,7 @@ class GeminiClient:
                 )
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError()
-            attempt_id = await self.api_manager.acquire_usage(key_config, cancel_event)
+            attempt_id = await self.api_manager.acquire_usage(key_config, cancel_event, pair_rpm=pair_rpm)
             if persistent:
                 self.rate_limiter.record_dispatch(pair_key=pair_key)
             try:

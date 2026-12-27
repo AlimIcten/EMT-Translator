@@ -3,13 +3,14 @@ import asyncio
 from copy import deepcopy
 
 from .config import APIKeyEntry, DEFAULT_GEMINI_MODELS
-from .exceptions import TranslationCancelledError
+from .exceptions import AllKeysExhaustedError, TranslationCancelledError
+from .pipeline import TranslationJobOutcome, _classify_translation_exception
 
 
 class TranslationController:
     def __init__(self, *, config_provider, pipeline_factory, cancel_event,
                  status_callback, progress_callback, range_callback, log_callback,
-                 release_job, on_finished):
+                 release_job, on_finished, outcome_callback=None):
         self.config_provider = config_provider
         self.pipeline_factory = pipeline_factory
         self.cancel_event = cancel_event
@@ -19,6 +20,7 @@ class TranslationController:
         self.log_callback = log_callback
         self.release_job = release_job
         self.on_finished = on_finished
+        self.outcome_callback = outcome_callback
 
     def run(self, user_key, active_models, source, arc_num, start_ch, end_ch, background_guard=None):
         loop = None
@@ -40,6 +42,13 @@ class TranslationController:
                                 for key in (k.strip() for k in user_key.split(',')) if key]
             if not cfg.api_keys:
                 self.status_callback('Hata: API anahtarı girilmedi!')
+                if self.outcome_callback is not None:
+                    self.outcome_callback(TranslationJobOutcome(
+                        status='failed',
+                        error_category='no_api_key',
+                        error_summary='API anahtarı girilmedi. Ayarlar\'dan anahtar ekleyin.',
+                        suggested_action='open_settings',
+                    ))
                 return
             for entry in cfg.api_keys:
                 entry.models = list(models)
@@ -55,33 +64,35 @@ class TranslationController:
 
             pipeline = self.pipeline_factory(config=cfg, status_callback=status,
                                              progress_callback=progress, cancel_event=self.cancel_event)
-            loop.run_until_complete(pipeline.translate_arc_range(
+            result = loop.run_until_complete(pipeline.translate_arc_range(
                 arc_number=arc_num, start=start_ch, end=end_ch, source=source,
                 range_progress_cb=range_progress, chapter_progress_cb=progress))
+            if self.outcome_callback is not None and isinstance(result, TranslationJobOutcome):
+                self.outcome_callback(result)
         except TranslationCancelledError:
             failure = getattr(background_guard, 'failure', None)
-            self.status_callback((failure + ' İlerleme korundu.') if failure else
-                                 'Çeviri durduruldu; ilerleme kaydedildi.')
+            msg = (failure + ' İlerleme korundu.') if failure else 'Çeviri durduruldu; ilerleme kaydedildi.'
+            self.status_callback(msg)
             self.log_callback('[Bilgi]: Çeviri kontrollü olarak durduruldu.')
+            if self.outcome_callback is not None:
+                self.outcome_callback(TranslationJobOutcome(
+                    status='cancelled',
+                    error_summary=msg,
+                ))
         except Exception as exc:
-            import re
-            import socket
-            from urllib import error as urllib_error
-            if isinstance(exc, (TimeoutError, socket.timeout)):
-                user_msg = 'Sunucu yanıt vermedi (zaman aşımı); ilerleme korundu.'
-            elif isinstance(exc, (urllib_error.URLError, socket.gaierror, ConnectionError)):
-                user_msg = 'İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin.'
-            else:
-                cleaned = re.sub(r'^\[[A-Z0-9_]+\]\s*', '', str(exc or '').strip()).strip()
-                low = cleaned.lower()
-                if any(tok in low for tok in ('<urlopen error', 'name or service not known', 'connection refused', 'network is unreachable')):
-                    user_msg = 'İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin.'
-                elif 'timed out' in low:
-                    user_msg = 'Sunucu yanıt vermedi (zaman aşımı); ilerleme korundu.'
-                else:
-                    user_msg = cleaned or 'Beklenmeyen çeviri hatası.'
+            cat, user_msg, action, cool, shared = _classify_translation_exception(exc)
             self.status_callback(f'Hata: {user_msg}')
             self.log_callback(f'[Kritik Hata]: {exc}')
+            if self.outcome_callback is not None:
+                self.outcome_callback(TranslationJobOutcome(
+                    status='exhausted' if isinstance(exc, AllKeysExhaustedError) else 'failed',
+                    error_category=cat,
+                    error_summary=user_msg,
+                    error_detail=str(exc),
+                    suggested_action=action,
+                    cooldown_seconds=cool,
+                    shared_quota_suspected=shared,
+                ))
         finally:
             try:
                 try:

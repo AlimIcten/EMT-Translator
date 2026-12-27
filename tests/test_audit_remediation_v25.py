@@ -59,12 +59,17 @@ class AuditRemediationTests(unittest.TestCase):
                     c1 = await mgr.get_next_async()
                     att1 = await mgr.acquire_usage(c1)
                     self.assertIsNotNone(att1)
-                    # Immediate next call hits global 2.0s delay while both keys have 0 pair_rpm wait.
+                    # Sibling key bypasses Key 1's per-key delay and dispatches immediately.
                     c2 = await mgr.get_next_async()
                     att2 = await mgr.acquire_usage(c2)
                     self.assertIsNotNone(att2)
                     self.assertNotEqual(c1.key, c2.key)
-                    self.assertGreaterEqual(now[0], 1002.0)
+                    self.assertEqual(now[0], 1000.0)
+                    # Now BOTH keys are inside their own 1.5s per-key delay; wait cleanly instead of raising APIPairUnavailableError.
+                    c3 = await mgr.get_next_async()
+                    att3 = await mgr.acquire_usage(c3)
+                    self.assertIsNotNone(att3)
+                    self.assertGreaterEqual(now[0], 1001.5)
 
             asyncio.run(run())
 

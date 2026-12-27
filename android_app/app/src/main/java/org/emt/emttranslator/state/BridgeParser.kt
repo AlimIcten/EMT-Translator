@@ -41,6 +41,14 @@ object BridgeParser {
         activeSource = o.optString("active_source", ""),
         activeArc = o.optInt("active_arc", 0),
         activeRange = o.optString("active_range", ""),
+        outcome = o.optString("outcome", ""),
+        errorCategory = o.optString("error_category", ""),
+        errorSummary = o.optString("error_summary", ""),
+        suggestedAction = o.optString("suggested_action", ""),
+        cooldownSeconds = o.optInt("cooldown_seconds", 0),
+        sharedQuotaSuspected = o.optBoolean("shared_quota_suspected", false),
+        completedChapters = o.optInt("completed_chapters", 0),
+        totalChapters = o.optInt("total_chapters", 0),
     )
 
     fun parseGlossaryItems(arr: JSONArray?): List<GlossaryEntryItem> {
@@ -127,7 +135,11 @@ object BridgeParser {
                 unknownRequests = o.optInt("unknown_requests", 0),
                 isDisabled = o.optBoolean("is_disabled", false),
                 cooldownSeconds = o.optInt("cooldown_seconds", 0),
+                effectiveCooldownSeconds = o.optInt("effective_cooldown_seconds", 0),
                 blockedModelsCount = o.optInt("blocked_models_count", 0),
+                blockReason = o.optString("block_reason", ""),
+                statusCode = o.optString("status_code", "active").ifBlank { "active" },
+                statusLabel = o.optString("status_label", "Aktif").ifBlank { "Aktif" },
             )
         }
         val optArr = res.optJSONArray("interval_options") ?: JSONArray()

@@ -11,9 +11,12 @@ import shutil
 import tempfile
 import time
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
+import socket
 from threading import Event
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib import error as urllib_error
 
 try:
     from kivy.utils import platform
@@ -28,9 +31,12 @@ from .epub_builder import build_epub_from_state, get_epub_path
 from .exceptions import (
     AllKeysExhaustedError,
     APIBudgetError,
+    APIHTTPError,
+    APITransportError,
     AndroidExportError,
     CheckpointError,
     ContentParseError,
+    ModelCooldownError,
     PageNotFoundError,
     ScrapingError,
     SourceNotAvailableError,
@@ -49,6 +55,125 @@ from .translator import (
 )
 
 logger = get_logger()
+
+
+@dataclass
+class TranslationJobOutcome:
+    """Structured result emitted by TranslationPipeline / TranslationController."""
+    status: str  # "completed", "partial", "failed", "exhausted", "cancelled"
+    completed_chapters: int = 0
+    total_chapters: int = 0
+    failed_chapters: int = 0
+    error_category: str = ""
+    error_summary: str = ""
+    error_detail: str = ""
+    suggested_action: str = ""  # "open_settings", "reenable_blocks", "retry", "view_logs", ""
+    cooldown_seconds: int = 0
+    shared_quota_suspected: bool = False
+    session_tokens: int = 0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "status": self.status,
+            "completed_chapters": int(self.completed_chapters),
+            "total_chapters": int(self.total_chapters),
+            "failed_chapters": int(self.failed_chapters),
+            "error_category": self.error_category,
+            "error_summary": self.error_summary,
+            "error_detail": self.error_detail,
+            "suggested_action": self.suggested_action,
+            "cooldown_seconds": int(self.cooldown_seconds),
+            "shared_quota_suspected": bool(self.shared_quota_suspected),
+            "session_tokens": int(self.session_tokens),
+        }
+
+
+def _suggested_action_for_category(category: str) -> str:
+    if category in ("auth_invalid", "billing_empty", "model_not_found", "no_api_key", "no_model"):
+        return "open_settings"
+    if category in ("daily_quota", "rpm_limit", "exhausted", "mixed"):
+        return "reenable_blocks"
+    if category in ("network", "overloaded", "quality"):
+        return "retry"
+    if category in ("budget", "checkpoint", "unknown"):
+        return "view_logs"
+    return ""
+
+
+def _classify_translation_exception(exc: Exception) -> Tuple[str, str, str, int, bool]:
+    """Return (category, turkish_summary, suggested_action, cooldown_seconds, shared_quota_suspected)."""
+    import re
+    if isinstance(exc, AllKeysExhaustedError):
+        cat = str(getattr(exc, "category", "") or "exhausted")
+        cool = int(round(float(getattr(exc, "cooldown_seconds", 0.0) or 0.0)))
+        shared = bool(getattr(exc, "shared_quota_suspected", False))
+        summary = str(getattr(exc, "message", "") or exc).strip() or "Kullanılabilir API anahtarı veya model kalmadı."
+        return cat, summary, _suggested_action_for_category(cat), cool, shared
+    if isinstance(exc, APIHTTPError):
+        cat = exc.error_category
+        if cat == "server_overload":
+            cat = "overloaded"
+        cool = int(round(float(getattr(exc, "retry_after", 0.0) or 0.0)))
+        summary_map = {
+            "auth_invalid": "API anahtarı geçersiz veya yetkisiz (HTTP 401/403).",
+            "billing_empty": "API hesabınızda bakiye/kredi yetersiz (HTTP 402).",
+            "daily_quota": "Günlük API kotanız doldu (HTTP 429).",
+            "rpm_limit": "API hız sınırına takıldı (HTTP 429); kısa süre sonra tekrar deneyin.",
+            "model_not_found": "Seçili model bu sağlayıcıda bulunamadı (HTTP 404).",
+            "overloaded": "API sunucusu geçici olarak çok yoğun (HTTP 5xx).",
+            "bad_request": "API isteği reddedildi (HTTP 400); model ayarlarını kontrol edin.",
+        }
+        return cat, summary_map.get(cat, f"API hatası (HTTP {exc.status_code})."), _suggested_action_for_category(cat), cool, False
+    if isinstance(exc, APITransportError):
+        msg = (
+            "Sunucu yanıt vermedi (zaman aşımı); ilerleme korundu."
+            if getattr(exc, "timed_out", False)
+            else "İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin."
+        )
+        return "network", msg, "retry", 0, False
+    if isinstance(exc, ModelCooldownError):
+        cool = int(round(float(getattr(exc, "retry_after", 0.0) or 0.0)))
+        return "overloaded", f"Tüm modeller yoğunluk beklemesinde (~{max(1, cool)}s).", "retry", cool, False
+    if isinstance(exc, APIBudgetError):
+        return "budget", str(exc).strip() or "API bütçe kaydı doğrulanamadı.", "view_logs", 0, False
+    if isinstance(exc, CheckpointError):
+        return "checkpoint", str(exc).strip() or "İlerleme kaydı (checkpoint) hatası.", "view_logs", 0, False
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "network", "Sunucu yanıt vermedi (zaman aşımı); ilerleme korundu.", "retry", 0, False
+    if isinstance(exc, (urllib_error.URLError, socket.gaierror, ConnectionError)):
+        return "network", "İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin.", "retry", 0, False
+    if isinstance(exc, TranslationError):
+        code = str(getattr(exc, "code", "") or "")
+        cleaned = re.sub(r"^\[[A-Z0-9_]+\]\s*", "", str(exc.message or exc).strip()).strip()
+        low = cleaned.lower()
+        if code == "NO_API_KEY":
+            return "no_api_key", cleaned, "open_settings", 0, False
+        if code == "NO_SMART_MODEL":
+            return "model_not_found", cleaned, "open_settings", 0, False
+        if "timeout" in low or "zaman aşımı" in low:
+            return "network", "Sunucu yanıt vermedi (zaman aşımı); ilerleme korundu.", "retry", 0, False
+        if "api_network_error" in low or "bağlantısı başarısız" in low:
+            return "network", "İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin.", "retry", 0, False
+        if "http 401" in low or "http 403" in low or "api_auth_failed" in low:
+            return "auth_invalid", "API anahtarı geçersiz veya yetkisiz (HTTP 401/403).", "open_settings", 0, False
+        if "http 402" in low or "billing_insufficient" in low:
+            return "billing_empty", "API hesabınızda bakiye/kredi yetersiz (HTTP 402).", "open_settings", 0, False
+        if "http 404" in low or "model_not_found" in low:
+            return "model_not_found", "Seçili model bu sağlayıcıda bulunamadı (HTTP 404).", "open_settings", 0, False
+        if "http 429" in low or "rate limit" in low or "kota" in low:
+            return "rpm_limit", cleaned or "API hız veya kota sınırına takıldı.", "reenable_blocks", 0, False
+        if "http 5" in low or "overloaded" in low or "yoğun" in low:
+            return "overloaded", cleaned or "API sunucusu geçici olarak yoğun.", "retry", 0, False
+        if code in ("CHUNK_TRANSLATION_FAILED", "TITLE_TRANSLATION_FAILED"):
+            return "quality", cleaned or "Çeviri yanıtı doğrulanamadı.", "retry", 0, False
+        return "unknown", cleaned or "Beklenmeyen çeviri hatası.", "view_logs", 0, False
+    raw = re.sub(r"^\[[A-Z0-9_]+\]\s*", "", str(exc or "").strip()).strip()
+    low = raw.lower()
+    if any(tok in low for tok in ("<urlopen error", "name or service not known", "connection refused", "network is unreachable")):
+        return "network", "İnternet bağlantısı kurulamadı; bağlantınızı kontrol edip tekrar deneyin.", "retry", 0, False
+    if "timed out" in low:
+        return "network", "Sunucu yanıt vermedi (zaman aşımı); ilerleme korundu.", "retry", 0, False
+    return "unknown", raw or "Beklenmeyen çeviri hatası.", "view_logs", 0, False
 
 
 def _format_eta(seconds: float) -> str:
@@ -377,15 +502,17 @@ class TranslationPipeline:
         self.bg_manager = services.get_background_manager() if services is not None else get_background_manager()
         self._range_prefix: str = ""
         self._remaining_chapters_after_current: int = 0
+        self._last_chapter_error: Optional[Tuple[str, str, str]] = None
 
     def _check_cancelled(self):
         if self.cancel_event and self.cancel_event.is_set():
             raise TranslationCancelledError(message="Çeviri uygulama yaşam döngüsü nedeniyle kesildi")
 
-    def _mark_failed(self, state: TranslationState, message: str) -> None:
+    def _mark_failed(self, state: TranslationState, message: str, *, category: str = "") -> None:
         """Hata durumunu geçerli çeviri ilerlemesini silmeden diske yazar."""
         state.status = "failed"
         self.checkpoint.save(state)
+        self._last_chapter_error = (category or (self._last_chapter_error[0] if self._last_chapter_error else "unknown"), message, message)
         self.logger.error("%s (chapter_id=%s)", message, state.chapter_id)
 
     @staticmethod
@@ -926,8 +1053,10 @@ class TranslationPipeline:
                 raise
             except Exception as e:
                 state.current_index = _compute_contiguous_index(state)
-                self._mark_failed(state, f"Paragraf çevirisi başarısız: {e}")
-                self.notify_status(f"Hata: Bölüm çevirisi tamamlanamadı: {e}")
+                cat, summary, _action, _cool, _shared = _classify_translation_exception(e)
+                self._last_chapter_error = (cat, summary, str(e))
+                self._mark_failed(state, f"Paragraf çevirisi başarısız: {summary}", category=cat)
+                self.notify_status(f"Hata: Bölüm çevirisi tamamlanamadı: {summary}")
                 return False
 
             incomplete = [
@@ -1099,10 +1228,16 @@ class TranslationPipeline:
             )
 
             exhausted = False
+            exhausted_error: Optional[AllKeysExhaustedError] = None
+            failed_chapters = 0
+            last_err_category = ""
+            last_err_summary = ""
+            last_err_detail = ""
             for idx_in_range, i in enumerate(target_keys, start=1):
                 self._check_cancelled()
                 self._range_prefix = f"[{idx_in_range}/{total} Blm]"
                 self._remaining_chapters_after_current = max(0, total - idx_in_range)
+                self._last_chapter_error = None
                 global_idx = (
                     (self.arc_manager.get_global_index(arc_number, i) or 0)
                     if self.arc_manager._loaded
@@ -1127,6 +1262,10 @@ class TranslationPipeline:
                     )
                     if success:
                         completed += 1
+                    else:
+                        failed_chapters += 1
+                        if self._last_chapter_error:
+                            last_err_category, last_err_summary, last_err_detail = self._last_chapter_error
                 except (CheckpointError, APIBudgetError) as exc:
                     self.notify_status(f"Çeviri durduruldu: {exc}")
                     self.bg_manager.finish_notification(
@@ -1135,12 +1274,15 @@ class TranslationPipeline:
                         success=False,
                     )
                     raise
-                except AllKeysExhaustedError:
+                except AllKeysExhaustedError as exc:
                     exhausted = True
-                    self.notify_status(f"API Kotaları Tükendi! Tamamlanan: {completed}/{total} bölüm.")
+                    exhausted_error = exc
+                    cat, summary, _action, cool, shared = _classify_translation_exception(exc)
+                    last_err_category, last_err_summary, last_err_detail = cat, summary, str(exc)
+                    self.notify_status(summary)
                     self.bg_manager.finish_notification(
-                        title="EMT Translator - Kota Doldu",
-                        body=f"API kotaları tükendi ({completed}/{total} bölüm tamamlandı).",
+                        title="EMT Translator - Kota Doldu" if cat in ("daily_quota", "rpm_limit", "exhausted") else "EMT Translator - API Hatası",
+                        body=summary,
                         success=False,
                     )
                     break
@@ -1153,32 +1295,101 @@ class TranslationPipeline:
                     )
                     raise
                 except Exception as e:
-                    self.notify_status(f"Bölüm {i} işlenirken hata oluştu: {e}")
+                    failed_chapters += 1
+                    cat, summary, _action, _cool, _shared = _classify_translation_exception(e)
+                    last_err_category, last_err_summary, last_err_detail = cat, summary, str(e)
+                    self.notify_status(f"Bölüm {i} işlenirken hata oluştu: {summary}")
 
             if range_progress_cb:
                 range_progress_cb(
                     completed,
                     total,
-                    f"Kota doldu: {completed}/{total} bölüm" if exhausted else f"Tamamlandı: {completed}/{total} bölüm",
+                    (
+                        f"Kota doldu: {completed}/{total} bölüm"
+                        if exhausted
+                        else (
+                            f"Tamamlandı: {completed}/{total} bölüm"
+                            if completed == total
+                            else f"Eksik: {completed}/{total} bölüm"
+                        )
+                    ),
                 )
 
-            if exhausted:
-                return
+            if exhausted and exhausted_error is not None:
+                cat, summary, action, cool, shared = _classify_translation_exception(exhausted_error)
+                if completed > 0:
+                    summary = f"{completed}/{total} bölüm tamamlandı. {summary}"
+                return TranslationJobOutcome(
+                    status="exhausted",
+                    completed_chapters=completed,
+                    total_chapters=total,
+                    failed_chapters=max(failed_chapters, total - completed),
+                    error_category=cat,
+                    error_summary=summary,
+                    error_detail=str(exhausted_error),
+                    suggested_action=action,
+                    cooldown_seconds=cool,
+                    shared_quota_suspected=shared,
+                    session_tokens=self.session_tokens,
+                )
 
-            summary_msg = (
-                f"İşlem bitti: {completed}/{total} bölüm çevrildi | "
-                f"Toplam Oturum: {self.session_tokens:,} token"
-            )
-            self.notify_status(summary_msg)
-            notif_title = (
-                f"[Tamam] Çeviri Tamamlandı (Arc {arc_number})"
-                if completed > 0
-                else f"Çeviri Tamamlanamadı (Arc {arc_number})"
-            )
+            if completed == total and failed_chapters == 0:
+                summary_msg = (
+                    f"İşlem bitti: {completed}/{total} bölüm çevrildi | "
+                    f"Toplam Oturum: {self.session_tokens:,} token"
+                )
+                self.notify_status(summary_msg)
+                self.bg_manager.finish_notification(
+                    title=f"[Tamam] Çeviri Tamamlandı (Arc {arc_number})",
+                    body=f"{completed}/{total} bölüm EPUB olarak kaydedildi ({self.session_tokens:,} token).",
+                    success=True,
+                )
+                return TranslationJobOutcome(
+                    status="completed",
+                    completed_chapters=completed,
+                    total_chapters=total,
+                    failed_chapters=0,
+                    session_tokens=self.session_tokens,
+                )
+
+            if completed > 0:
+                reason = last_err_summary or "Bazı bölümler tamamlanamadı."
+                partial_msg = f"{completed}/{total} bölüm çevrildi; {total - completed} bölüm başarısız: {reason}"
+                self.notify_status(partial_msg)
+                self.bg_manager.finish_notification(
+                    title=f"Çeviri Kısmen Tamamlandı (Arc {arc_number})",
+                    body=partial_msg,
+                    success=False,
+                )
+                return TranslationJobOutcome(
+                    status="partial",
+                    completed_chapters=completed,
+                    total_chapters=total,
+                    failed_chapters=max(failed_chapters, total - completed),
+                    error_category=last_err_category or "unknown",
+                    error_summary=partial_msg,
+                    error_detail=last_err_detail or reason,
+                    suggested_action=_suggested_action_for_category(last_err_category or "unknown"),
+                    session_tokens=self.session_tokens,
+                )
+
+            fail_reason = last_err_summary or "Çeviri tamamlanamadı."
+            self.notify_status(f"Hata: {fail_reason}")
             self.bg_manager.finish_notification(
-                title=notif_title,
-                body=f"{completed}/{total} bölüm EPUB olarak kaydedildi ({self.session_tokens:,} token).",
-                success=(completed > 0),
+                title=f"Çeviri Tamamlanamadı (Arc {arc_number})",
+                body=fail_reason,
+                success=False,
+            )
+            return TranslationJobOutcome(
+                status="failed",
+                completed_chapters=0,
+                total_chapters=total,
+                failed_chapters=max(failed_chapters, total),
+                error_category=last_err_category or "unknown",
+                error_summary=fail_reason,
+                error_detail=last_err_detail or fail_reason,
+                suggested_action=_suggested_action_for_category(last_err_category or "unknown"),
+                session_tokens=self.session_tokens,
             )
         finally:
             self._range_prefix = ""

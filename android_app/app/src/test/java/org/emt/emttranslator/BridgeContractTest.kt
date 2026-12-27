@@ -219,4 +219,67 @@ class BridgeContractTest {
         assertEquals(5, st.modelRpms["gemini-4-helium"])
         assertEquals(15, st.modelRpms["gemini-3.5-flash-lite"])
     }
+
+    @Test
+    fun parseProgress_and_maskedKeyHealth_decodesStructuredOutcome() {
+        val progPayload = JSONObject(
+            """
+            {
+              "is_running": false,
+              "status": "Tüm anahtarların günlük API kotası doldu.",
+              "badge": "KOTA DOLDU",
+              "percent": 40,
+              "detail": "1/2 Blm",
+              "active_model": "gemini-4-helium",
+              "outcome": "exhausted",
+              "error_category": "daily_quota",
+              "error_summary": "Tüm anahtarların günlük API kotası doldu. En erken açılma: ~4s 12dk.",
+              "suggested_action": "reenable_blocks",
+              "cooldown_seconds": 15120,
+              "shared_quota_suspected": true,
+              "completed_chapters": 1,
+              "total_chapters": 2
+            }
+            """.trimIndent(),
+        )
+        val prog = BridgeParser.parseProgress(progPayload)
+        assertFalse(prog.isRunning)
+        assertEquals("KOTA DOLDU", prog.badge)
+        assertEquals(40, prog.percent)
+        assertEquals("exhausted", prog.outcome)
+        assertEquals("daily_quota", prog.errorCategory)
+        assertEquals("reenable_blocks", prog.suggestedAction)
+        assertEquals(15120, prog.cooldownSeconds)
+        assertTrue(prog.sharedQuotaSuspected)
+        assertEquals(1, prog.completedChapters)
+        assertEquals(2, prog.totalChapters)
+
+        val settingsPayload = JSONObject(
+            """
+            {
+              "ok": true,
+              "api_keys": [{
+                "index": 0,
+                "label": "Anahtar #1 · AIza…9999",
+                "daily_requests": 50,
+                "daily_limit": 2000,
+                "total_requests": 100,
+                "total_tokens": 5000,
+                "is_disabled": true,
+                "cooldown_seconds": 0,
+                "effective_cooldown_seconds": 1800,
+                "blocked_models_count": 2,
+                "block_reason": "auth_invalid",
+                "status_code": "auth_invalid",
+                "status_label": "Geçersiz Anahtar (401)"
+              }]
+            }
+            """.trimIndent(),
+        )
+        val st = BridgeParser.parseSettings(settingsPayload)
+        assertEquals("auth_invalid", st.apiKeys[0].statusCode)
+        assertEquals("Geçersiz Anahtar (401)", st.apiKeys[0].statusLabel)
+        assertEquals("auth_invalid", st.apiKeys[0].blockReason)
+        assertEquals(1800, st.apiKeys[0].effectiveCooldownSeconds)
+    }
 }

@@ -65,8 +65,10 @@ def _json_ok(**payload: Any) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
-def _json_err(message: str, code: str = "error") -> str:
-    return json.dumps({"ok": False, "code": code, "error": redact_sensitive_text(str(message))}, ensure_ascii=False)
+def _json_err(message: str, code: str = "error", **extra) -> str:
+    payload = {"ok": False, "code": code, "error": redact_sensitive_text(str(message))}
+    payload.update(extra)
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def _friendly_error(exc: Exception, fallback: str = "") -> str:
@@ -216,6 +218,14 @@ class EMTBridge:
             "active_source": "",
             "active_arc": 0,
             "active_range": "",
+            "outcome": "",
+            "error_category": "",
+            "error_summary": "",
+            "suggested_action": "",
+            "cooldown_seconds": 0,
+            "shared_quota_suspected": False,
+            "completed_chapters": 0,
+            "total_chapters": 0,
         }
         self._event_cb: Optional[Callable[[str], None]] = None
         self._last_release_info: Any = None
@@ -509,15 +519,26 @@ class EMTBridge:
                     f"Önce Ayarlar'dan {prov_spec.label} için en az bir model ekleyin.",
                     code="no_model",
                 )
+            from .api_manager import preflight_api_pool
+            preflight = preflight_api_pool(cfg, self._root)
+            if not preflight["ok"]:
+                return _json_err(
+                    preflight["message"],
+                    code="api_pool_blocked",
+                    category=preflight["category"],
+                    suggested_action=preflight["suggested_action"],
+                    cooldown_seconds=int(round(float(preflight["min_cooldown_seconds"] or 0.0))),
+                )
             if not self.session.translation_lock.acquire(blocking=False):
                 return _json_err("Zaten aktif bir çeviri işi var.", code="busy")
             range_disp = f"{start_key}–{end_key}" if end_key != start_key else start_key
+            start_status = preflight["message"] or f"Başlatılıyor: Arc {arc_num} · Bölüm {range_disp}"
             self._is_running = True
             self._cancel_event.clear()
             self._event_cb = event_cb
             self._progress.update({
                 "is_running": True,
-                "status": f"Başlatılıyor: Arc {arc_num} · Bölüm {range_disp}",
+                "status": start_status,
                 "badge": "ÇEVRİLİYOR",
                 "percent": 0,
                 "detail": f"{src.upper()} · Arc {arc_num} · Blm {range_disp}",
@@ -526,6 +547,14 @@ class EMTBridge:
                 "active_source": src,
                 "active_arc": arc_num,
                 "active_range": range_disp,
+                "outcome": "",
+                "error_category": "",
+                "error_summary": "",
+                "suggested_action": "",
+                "cooldown_seconds": int(round(float(preflight["min_cooldown_seconds"] or 0.0))),
+                "shared_quota_suspected": False,
+                "completed_chapters": 0,
+                "total_chapters": 0,
             })
 
         self.session.save_user_settings({"ui_selected_source": src, "ui_translate_arc": arc_num})
@@ -535,7 +564,11 @@ class EMTBridge:
             "had_error": False,
             "zero_completed": False,
             "range_label": "",
+            "outcome": None,
         }
+
+        def _on_outcome(outcome):
+            job_state["outcome"] = outcome
 
         def _on_status(text: str, **_kwargs):
             s = str(text or "").strip()
@@ -596,15 +629,49 @@ class EMTBridge:
 
         def _on_finished():
             _release_lock()
+            outcome = job_state.get("outcome")
             with self._lock:
                 self._is_running = False
                 self._progress["is_running"] = False
-                if self._cancel_event.is_set():
+                if self._cancel_event.is_set() or (outcome is not None and outcome.status == "cancelled"):
                     self._progress["badge"] = "DURDURULDU"
+                    self._progress["outcome"] = "cancelled"
+                    if outcome is not None and outcome.error_summary:
+                        self._progress["status"] = outcome.error_summary
+                elif outcome is not None:
+                    self._progress["outcome"] = outcome.status
+                    self._progress["error_category"] = outcome.error_category
+                    self._progress["error_summary"] = outcome.error_summary
+                    self._progress["suggested_action"] = outcome.suggested_action
+                    self._progress["cooldown_seconds"] = int(outcome.cooldown_seconds)
+                    self._progress["shared_quota_suspected"] = bool(outcome.shared_quota_suspected)
+                    self._progress["completed_chapters"] = int(outcome.completed_chapters)
+                    self._progress["total_chapters"] = int(outcome.total_chapters)
+                    if outcome.status == "completed":
+                        self._progress["badge"] = "TAMAMLANDI"
+                        self._progress["percent"] = 100
+                    elif outcome.status == "partial":
+                        self._progress["badge"] = "KISMİ"
+                        if outcome.error_summary:
+                            self._progress["status"] = outcome.error_summary
+                    elif outcome.status == "exhausted":
+                        self._progress["badge"] = (
+                            "KOTA DOLDU"
+                            if outcome.error_category in ("daily_quota", "rpm_limit", "exhausted")
+                            else "HATA"
+                        )
+                        if outcome.error_summary:
+                            self._progress["status"] = outcome.error_summary
+                    else:
+                        self._progress["badge"] = "HATA"
+                        if outcome.error_summary:
+                            self._progress["status"] = outcome.error_summary
                 elif job_state["zero_completed"] or job_state["had_error"]:
                     self._progress["badge"] = "HATA"
+                    self._progress["outcome"] = "failed"
                 else:
                     self._progress["badge"] = "TAMAMLANDI"
+                    self._progress["outcome"] = "completed"
                     self._progress["percent"] = 100
                 snap = dict(self._progress)
             self._emit("finished", progress=snap)
@@ -619,6 +686,7 @@ class EMTBridge:
             log_callback=self._append_log,
             release_job=_release_lock,
             on_finished=_on_finished,
+            outcome_callback=_on_outcome,
         )
 
         # Pass ALL keys comma-separated so TranslationController keeps multi-key rotation intact
@@ -1622,7 +1690,11 @@ class EMTBridge:
                     "unknown_requests": int(usage.get("unknown_requests", 0) or 0),
                     "is_disabled": bool(usage.get("is_disabled", False)),
                     "cooldown_seconds": int(usage.get("cooldown_seconds", 0) or 0),
+                    "effective_cooldown_seconds": int(usage.get("effective_cooldown_seconds", 0) or 0),
                     "blocked_models_count": int(usage.get("blocked_models_count", 0) or 0),
+                    "block_reason": str(usage.get("block_reason") or ""),
+                    "status_code": str(usage.get("status_code") or "active"),
+                    "status_label": str(usage.get("status_label") or "Aktif"),
                 })
             interval_hours = int(settings.get("update_check_interval_hours", 0) or 0)
             rpm_val = int(settings.get("rpm", getattr(getattr(cfg, "rate_limit", None), "rpm", 12)) or 12)
@@ -1758,7 +1830,7 @@ class EMTBridge:
         except Exception as exc:
             return _json_err(str(exc))
 
-    def reenable_api_blocks(self) -> str:
+    def reenable_api_blocks(self, clear_cooldowns: bool = True) -> str:
         try:
             cfg = self.session.get_config(reload=True)
             keys = self._all_api_keys(cfg)
@@ -1767,10 +1839,80 @@ class EMTBridge:
             if not candidates:
                 return _json_err("Kayıtlı API anahtarı bulunamadı.", code="empty")
             budget = APIBudget(self._root)
-            reopened = budget.reenable(candidates)
-            return _json_ok(reopened=int(reopened))
+            reopened = budget.reenable(candidates, clear_cooldowns=bool(clear_cooldowns))
+            return _json_ok(reopened=int(reopened), cleared_cooldowns=bool(clear_cooldowns))
         except Exception as exc:
             return _json_err(str(exc))
+
+    def test_api_key(self, index: int, *, http_request=None) -> str:
+        """Lightweight 0-generation-quota probe verifying a stored API key."""
+        with self._lock:
+            if self._is_running:
+                return _json_err("Aktif çeviri sürerken anahtar test edilemez.", code="busy")
+        try:
+            provider = self._active_provider()
+            cfg = self.session.get_config(reload=True)
+            keys = self._all_api_keys(cfg)
+            idx = int(index)
+            if idx < 0 or idx >= len(keys):
+                return _json_err("Geçersiz anahtar sırası.", code="invalid_index")
+            key = keys[idx]
+            models = self._current_models(cfg)
+            if provider == "gemini":
+                url = "https://generativelanguage.googleapis.com/v1beta/models"
+                headers = {"x-goog-api-key": key, "Accept": "application/json"}
+            elif provider == "deepseek":
+                url = "https://api.deepseek.com/v1/models"
+                headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+            else:
+                url = "https://openrouter.ai/api/v1/auth/key"
+                headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+
+            if http_request is None:
+                from .http_pool import pooled_request_bytes
+                req_fn = pooled_request_bytes
+            else:
+                req_fn = http_request
+
+            status, _resp_headers, _raw = req_fn("GET", url, headers=headers, body=None, timeout=15.0)
+            budget = APIBudget(self._root)
+            if 200 <= status < 300:
+                if models:
+                    budget.reenable([(key, m) for m in models], clear_cooldowns=True)
+                else:
+                    budget.reenable([(key, "__key__")], clear_cooldowns=True)
+                return _json_ok(valid=True, status_code="active", message="Anahtar geçerli ve kullanıma hazır.")
+            if status in (401, 403):
+                budget.block(key, models[0] if models else "__key__", disabled=True, whole_key=True, reason="auth_invalid")
+                return _json_ok(
+                    valid=False,
+                    category="auth_invalid",
+                    status_code="auth_invalid",
+                    message=f"Anahtar geçersiz veya yetkisiz (HTTP {status}).",
+                )
+            if status == 402:
+                budget.block(key, models[0] if models else "__key__", seconds=1800.0, whole_key=True, reason="billing_empty")
+                return _json_ok(
+                    valid=False,
+                    category="billing_empty",
+                    status_code="billing_empty",
+                    message="Hesap bakiyesi yetersiz (HTTP 402).",
+                )
+            if status == 429:
+                return _json_ok(
+                    valid=True,
+                    category="rpm_limit",
+                    status_code="cooldown",
+                    message="Anahtar geçerli ancak şu an hız/kota sınırında (HTTP 429).",
+                )
+            return _json_err(f"Sağlayıcı beklenmeyen bir yanıt döndürdü (HTTP {status}).", code="http_error")
+        except SecretStorageError as exc:
+            return _json_err(
+                f"API anahtar deposu okunamadı; Ayarlar'dan anahtarınızı yeniden ekleyin. ({exc})",
+                code="secret_storage_error",
+            )
+        except Exception as exc:
+            return _json_err(_friendly_error(exc, "Bağlantı kurulamadı."))
 
     def save_models(self, models_json: str) -> str:
         with self._lock:
@@ -1869,6 +2011,11 @@ class EMTBridge:
             models = list(res.get("models") or current_models)
             if res.get("updated"):
                 self.session.save_user_models(models)
+                try:
+                    budget = APIBudget(self._root)
+                    budget.reenable([(k, m) for k in keys for m in models], clear_cooldowns=False)
+                except Exception:
+                    pass
                 with self._lock:
                     if not self._is_running and models:
                         self._progress["active_model"] = models[0]

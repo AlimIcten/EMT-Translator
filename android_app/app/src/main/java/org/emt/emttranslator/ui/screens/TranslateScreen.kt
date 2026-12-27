@@ -391,9 +391,9 @@ fun TranslateScreen(
         ) {
             val badgeColor = when (vm.progress.badge) {
                 "ÇEVRİLİYOR" -> c.accent
-                "DURDURULUYOR", "DURDURULDU" -> c.warning
+                "DURDURULUYOR", "DURDURULDU", "KISMİ" -> c.warning
                 "TAMAMLANDI" -> c.success
-                "HATA" -> c.danger
+                "HATA", "KOTA DOLDU" -> c.danger
                 else -> c.textMuted
             }
             Row(
@@ -524,10 +524,116 @@ fun TranslateScreen(
                     .fillMaxWidth()
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp)),
-                color = if (vm.progress.badge == "HATA") c.danger else c.accent,
+                color = when (vm.progress.badge) {
+                    "HATA", "KOTA DOLDU" -> c.danger
+                    "KISMİ" -> c.warning
+                    else -> c.accent
+                },
                 trackColor = c.divider,
                 drawStopIndicator = {},
             )
+
+            if (!vm.progress.isRunning && vm.progress.badge in setOf("HATA", "KOTA DOLDU", "KISMİ")) {
+                val isPartial = vm.progress.badge == "KISMİ"
+                val cardAccent = if (isPartial) c.warning else c.danger
+                val cardTitle = when {
+                    isPartial -> "Çeviri Kısmen Tamamlandı"
+                    vm.progress.errorCategory == "auth_invalid" -> "API Anahtarı Geçersiz"
+                    vm.progress.errorCategory == "billing_empty" -> "Bakiye Yetersiz"
+                    vm.progress.errorCategory == "daily_quota" || vm.progress.badge == "KOTA DOLDU" -> "API Kotası Doldu"
+                    vm.progress.errorCategory == "model_not_found" -> "Model Bulunamadı"
+                    vm.progress.errorCategory == "network" -> "İnternet Bağlantısı Hatası"
+                    vm.progress.errorCategory == "overloaded" -> "Sunucu Yoğun"
+                    vm.progress.errorCategory == "rpm_limit" -> "Hız Sınırına Takıldı"
+                    else -> "Çeviri Tamamlanamadı"
+                }
+                val summaryBody = vm.progress.errorSummary.ifBlank { vm.progress.status }
+                val coolSec = vm.progress.cooldownSeconds
+                val coolLabel = when {
+                    coolSec <= 0 -> ""
+                    coolSec < 60 -> "${coolSec}s"
+                    coolSec < 3600 -> "${coolSec / 60} dk"
+                    else -> {
+                        val h = coolSec / 3600
+                        val m = (coolSec % 3600) / 60
+                        if (m > 0) "${h}s ${m}dk" else "${h}s"
+                    }
+                }
+                val showSettingsBtn = vm.progress.suggestedAction in setOf("open_settings", "reenable_blocks") ||
+                    vm.progress.errorCategory in setOf("auth_invalid", "billing_empty", "model_not_found", "daily_quota", "no_api_key", "no_model")
+                val showReenableBtn = vm.progress.suggestedAction == "reenable_blocks" ||
+                    vm.progress.errorCategory in setOf("daily_quota", "rpm_limit", "billing_empty")
+                val showRetryBtn = vm.progress.suggestedAction == "retry" || isPartial
+
+                Spacer(Modifier.height(12.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cardAccent.copy(alpha = 0.10f))
+                        .border(1.dp, cardAccent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = cardTitle,
+                        color = cardAccent,
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = summaryBody,
+                        color = c.text,
+                        fontFamily = PlusJakartaSans,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                    if (coolLabel.isNotBlank()) {
+                        Text(
+                            text = "En erken açılma: ~$coolLabel",
+                            color = c.textSub,
+                            fontFamily = PlusJakartaSans,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    if (vm.progress.sharedQuotaSuspected) {
+                        Text(
+                            text = "Not: Birden fazla anahtarınız aynı proje/kota sınırına takılıyor olabilir.",
+                            color = c.warning,
+                            fontFamily = PlusJakartaSans,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        )
+                    }
+                    val actionButtons = buildList<Pair<String, () -> Unit>> {
+                        if (showSettingsBtn) add("Ayarlar'a Git" to { onOpenSettings() })
+                        if (showReenableBtn) add("Engelleri Sıfırla" to { vm.reenableApiBlocks() })
+                        if (showRetryBtn) add("Tekrar Dene" to { onStartTranslationRequested() })
+                        add("Günlüğü Gör" to {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            showLogsSheet = true
+                        })
+                    }
+                    actionButtons.chunked(2).forEach { pair ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            pair.forEachIndexed { idx, (label, action) ->
+                                CompactPillButton(
+                                    text = label,
+                                    filled = (label == "Ayarlar'a Git" || (idx == 0 && !showSettingsBtn && label != "Günlüğü Gör")),
+                                    tonal = (label != "Günlüğü Gör"),
+                                    onClick = action,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             Spacer(Modifier.height(14.dp))
             Row(
