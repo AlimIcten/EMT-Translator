@@ -88,7 +88,7 @@ fun TranslateScreen(
     var confirmResetMode by remember { mutableStateOf<String?>(null) } // "range" or "all"
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Bottom atmospheric character illustration (TranslateScreen only: 45% opacity, 40% fade smoothness)
+        // Bottom atmospheric character illustration (TranslateScreen only: 45% dark / 62% light, 13% fade, centered)
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -105,11 +105,11 @@ fun TranslateScreen(
                     painter = painterResource(resId),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    alignment = Alignment.BottomEnd,
-                    alpha = 0.45f,
+                    alignment = Alignment.BottomCenter,
+                    alpha = if (palette.isLight) 0.62f else 0.45f,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 48.dp, top = 12.dp, end = 0.dp),
+                        .padding(top = 8.dp),
                 )
             }
             Box(
@@ -118,11 +118,12 @@ fun TranslateScreen(
                     .background(
                         Brush.verticalGradient(
                             0.00f to c.bg,
-                            0.08f to c.bg.copy(alpha = 0.92f),
-                            0.40f to c.bg.copy(alpha = 0.35f),
-                            0.52f to c.bg.copy(alpha = 0.12f),
-                            0.96f to c.bg.copy(alpha = 0.78f),
-                            1.00f to c.bg,
+                            0.06f to c.bg.copy(alpha = 0.90f),
+                            0.15f to c.bg.copy(alpha = 0.22f),
+                            0.29f to Color.Transparent,
+                            0.86f to Color.Transparent,
+                            0.98f to c.bg.copy(alpha = if (palette.isLight) 0.42f else 0.72f),
+                            1.00f to c.bg.copy(alpha = 0.95f),
                         ),
                     ),
             )
@@ -131,9 +132,10 @@ fun TranslateScreen(
                     .fillMaxSize()
                     .background(
                         Brush.horizontalGradient(
-                            0.00f to c.bg,
-                            0.18f to c.bg.copy(alpha = 0.65f),
-                            0.52f to Color.Transparent,
+                            0.00f to c.bg.copy(alpha = 0.11f),
+                            0.14f to Color.Transparent,
+                            0.86f to Color.Transparent,
+                            1.00f to c.bg.copy(alpha = 0.11f),
                         ),
                     ),
             )
