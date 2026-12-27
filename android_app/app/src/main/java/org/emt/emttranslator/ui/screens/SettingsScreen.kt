@@ -238,15 +238,7 @@ fun SettingsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Aktif Sağlayıcı", color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     Spacer(Modifier.height(2.dp))
-                    val activeProvOpt = st.providerOptions.firstOrNull { it.id == st.aiProvider }
-                    val sub = buildString {
-                        append(st.aiProviderLabel)
-                        if (activeProvOpt != null && activeProvOpt.docsHint.isNotBlank()) {
-                            append(" · ")
-                            append(activeProvOpt.docsHint)
-                        }
-                    }
-                    Text(sub, color = c.accent, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                    Text(st.aiProviderLabel, color = c.accent, fontWeight = FontWeight.Medium, fontSize = 12.sp)
                 }
                 Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Sağlayıcı seç", tint = c.textMuted, modifier = Modifier.size(18.dp))
             }
@@ -450,21 +442,6 @@ fun SettingsScreen(
                     )
                 }
             }
-            Text(
-                text = when (st.aiProvider) {
-                    "openrouter" -> "OpenRouter için varsayılan model yüklenmez; yalnızca kendi eklediğiniz modeller kullanılır."
-                    "deepseek" -> "DeepSeek için varsayılan model deepseek-flash olarak ayarlanmıştır."
-                    else -> when (st.modelMode) {
-                        "quota" -> "Yüksek kotalı lite modeller üstte; kota veya hata durumunda sıradakine geçilir."
-                        "custom" -> "Özel sıralama aktif; oklarla düzenleyebilir veya anahtarlar arası rotasyondan yararlanabilirsiniz."
-                        else -> "Zeki modeller üstte; birden fazla API anahtarınız varsa aynı zeki modelde sırayla rotasyon yapılır."
-                    }
-                },
-                color = c.textMuted,
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
-            )
 
             if (st.aiProvider == "gemini") {
                 // Model mode selector: Zeki (Kalite) / Yüksek Kota / Özel
@@ -529,7 +506,7 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("Modelleri otomatik güncelle", color = c.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                        Text("7 günde bir aktif Gemini modellerini sessizce günceller", color = c.textMuted, fontSize = 11.sp)
+                        Text("Haftada bir kontrol et", color = c.textMuted, fontSize = 11.sp)
                     }
                     Switch(
                         checked = st.autoUpdateModels,
@@ -653,7 +630,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "Grup boyutunu büyütmek ve düşünmeyi Düşük yapmak çeviriyi 2–4x hızlandırır, günlük istek kotasını korur. Özetleme/atlama görürseniz küçültün.",
+                    text = "Büyük gruplar daha az kota harcar; atlama olursa küçültün.",
                     color = c.textMuted,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
@@ -796,15 +773,10 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
-                            text = "Tahmini istek: ~$estReqsPerChapter grup / bölüm",
+                            text = "Tahmini: ~$estReqsPerChapter grup / bölüm",
                             color = c.text,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
-                        )
-                        Text(
-                            text = "5 bölüm ≈ ~${estReqsPerChapter * 5} çeviri isteği (~12K krk/blm)",
-                            color = c.textMuted,
-                            fontSize = 10.sp,
                         )
                     }
                     CompactPillButton(
@@ -828,7 +800,7 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("Çeviri sonrası konuşmacıları bul", color = c.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                    Text("Daima lite olmayan zeki model kullanır (ek kota tüketir)", color = c.textMuted, fontSize = 11.sp)
+                    Text("Ek kota tüketir", color = c.textMuted, fontSize = 11.sp)
                 }
                 Switch(
                     checked = st.autoTagSpeakers,
@@ -848,7 +820,6 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("Konuşmacıları EPUB'a ekle", color = c.text, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                    Text("Etiketlenen konuşmacılar EPUB paragraf başında kalın yazılır", color = c.textMuted, fontSize = 11.sp)
                 }
                 Switch(
                     checked = st.includeSpeakersInEpub,
@@ -883,21 +854,13 @@ fun SettingsScreen(
             ThinDivider(Modifier.padding(horizontal = 20.dp))
 
             Text(
-                text = if (notifGranted) {
-                    "Bildirim izni: Açık (Yeni bölüm ve çeviri sonucu bildirimleri aktif)"
-                } else {
-                    "Bildirim izni: Kapalı — yeni bölüm uyarıları için izin verin"
-                },
+                text = if (notifGranted) "Bildirim izni: Açık" else "Bildirim izni: Kapalı",
                 color = if (notifGranted) c.success else c.warning,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
             Text(
-                text = if (batteryExempt) {
-                    "Pil optimizasyonu: Muaf (Arka plan çeviri ve kontroller kararlı çalışır)"
-                } else {
-                    "Pil optimizasyonu: Etkin — arka plan çeviri için izin verilmesi önerilir"
-                },
+                text = if (batteryExempt) "Pil optimizasyonu: Muaf" else "Pil optimizasyonu: Etkin",
                 color = if (batteryExempt) c.success else c.textSub,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
@@ -949,7 +912,7 @@ fun SettingsScreen(
             // SECTION: VERİ YÖNETİMİ & TANILAMA
             SectionHeader("VERİ YÖNETİMİ & TANILAMA")
             Text(
-                text = "Çevrilmiş bölümleri, özel sözlüğü, okuma konumlarını ve ayarları API anahtarı olmadan yedekleyebilir veya tanılama raporu paylaşabilirsiniz.",
+                text = "API anahtarları yedek dosyasına dahil edilmez.",
                 color = c.textSub,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
@@ -1133,7 +1096,7 @@ fun SettingsScreen(
             title = { Text("Tüm Başlık Çevirileri Sıfırlansın mı?", fontFamily = PlusJakartaSans, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Çevrilmiş bölüm metinleri korunur. Yalnızca bölüm başlığı çevirileri temizlenir; Bölümler sekmesinden zeki modelle yeniden çevirebilirsiniz.",
+                    "Çevrilmiş bölüm metinleri korunur. Yalnızca başlık çevirileri temizlenir; Bölümler'den yeniden çevirebilirsiniz.",
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                 )
@@ -1158,7 +1121,11 @@ fun SettingsScreen(
 
     if (showThemeSheet) {
         EMTModalBottomSheet(onDismissRequest = { showThemeSheet = false }) {
-            Column(Modifier.padding(bottom = 16.dp)) {
+            Column(
+                Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 16.dp),
+            ) {
                 Text(
                     text = "Karakter Teması Seç",
                     color = c.text,
@@ -1204,7 +1171,11 @@ fun SettingsScreen(
 
     if (showReaderThemeSheet) {
         EMTModalBottomSheet(onDismissRequest = { showReaderThemeSheet = false }) {
-            Column(Modifier.padding(bottom = 16.dp)) {
+            Column(
+                Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 16.dp),
+            ) {
                 Text(
                     text = "Okuyucu Teması",
                     color = c.text,
@@ -1336,7 +1307,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Android Keystore ile şifrelenir. Birden fazla anahtarı virgülle veya satır sonuyla ayırarak yapıştırabilirsiniz.",
+                    text = "Virgül veya yeni satırla birden fazla anahtar ekleyebilirsiniz.",
                     color = c.textSub,
                     fontSize = 12.sp,
                 )
@@ -1363,7 +1334,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(16.dp))
                 CompactPillButton(
-                    text = if (vm.formSaving) "Kaydediliyor…" else "Güvenli Olarak Kaydet",
+                    text = if (vm.formSaving) "Kaydediliyor…" else "Kaydet",
                     enabled = newKeyText.isNotBlank() && !vm.formSaving,
                     onClick = {
                         vm.addApiKey(newKeyText) {
@@ -1431,12 +1402,6 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Eklenen model öncelik sırasının sonuna eklenir; oklarla en üste taşıyabilirsiniz.",
-                    color = c.textSub,
-                    fontSize = 12.sp,
-                )
                 Spacer(Modifier.height(14.dp))
                 OutlinedTextField(
                     value = newModelText,
@@ -1475,12 +1440,6 @@ fun SettingsScreen(
                     fontFamily = PlusJakartaSans,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Her sağlayıcının kendi API anahtarları ve model listesi ayrı saklanır.",
-                    color = c.textSub,
-                    fontSize = 12.sp,
                 )
                 Spacer(Modifier.height(10.dp))
                 val opts = st.providerOptions.ifEmpty {
@@ -1539,13 +1498,13 @@ private fun ThinkingLevelSelector(
 ) {
     val c = LocalEMTColors.current
     val row1 = listOf(
-        Triple("off", "Kapalı", "En Hızlı"),
-        Triple("minimal", "Minimal", "Çok Hızlı"),
-        Triple("low", "Düşük", "Önerilen"),
+        "off" to "Kapalı",
+        "minimal" to "Minimal",
+        "low" to "Düşük",
     )
     val row2 = listOf(
-        Triple("high", "Yüksek", "Derin"),
-        Triple("default", "Varsayılan", "Model"),
+        "high" to "Yüksek",
+        "default" to "Varsayılan",
     )
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
@@ -1559,7 +1518,7 @@ private fun ThinkingLevelSelector(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                rowOpts.forEach { (id, lbl, sub) ->
+                rowOpts.forEach { (id, lbl) ->
                     val selected = selectedId == id
                     Column(
                         modifier = Modifier
@@ -1572,7 +1531,7 @@ private fun ThinkingLevelSelector(
                                 RoundedCornerShape(10.dp),
                             )
                             .clickable { onSelect(id) }
-                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
@@ -1580,11 +1539,6 @@ private fun ThinkingLevelSelector(
                             color = if (selected) c.accentSoftOn else c.text,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
-                        )
-                        Text(
-                            text = sub,
-                            color = if (selected) c.accentSoftOn else c.textMuted,
-                            fontSize = 10.sp,
                         )
                     }
                 }

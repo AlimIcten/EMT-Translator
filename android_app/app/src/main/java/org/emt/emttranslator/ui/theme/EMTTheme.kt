@@ -1,5 +1,6 @@
 package org.emt.emttranslator.ui.theme
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +51,7 @@ data class EMTCharacterPalette(
     val snackbarBg: Color,
     val snackbarOn: Color,
     val previewDots: List<Color>,
+    @DrawableRes val bgArtRes: Int,
 )
 
 // Komikku / Mihon-inspired matte M3 palettes: low-saturation tonal surfaces,
@@ -58,7 +60,7 @@ data class EMTCharacterPalette(
 val EmiliaPalette = EMTCharacterPalette(
     id = "emilia",
     title = "Emilia",
-    subtitle = "Mat Lavanta & Buz",
+    subtitle = "Koyu",
     isLight = false,
     bg = Color(0xFF15141B),
     surface = Color(0xFF1E1C26),
@@ -83,12 +85,13 @@ val EmiliaPalette = EMTCharacterPalette(
     snackbarBg = Color(0xFF2B2838),
     snackbarOn = Color(0xFFE8E6F0),
     previewDots = listOf(Color(0xFF2E2A40), Color(0xFFA698D9), Color(0xFF8FB8CC)),
+    bgArtRes = R.drawable.theme_art_emilia,
 )
 
 val RemPalette = EMTCharacterPalette(
     id = "rem",
     title = "Rem",
-    subtitle = "Mat Gece Mavisi",
+    subtitle = "Koyu",
     isLight = false,
     bg = Color(0xFF14181F),
     surface = Color(0xFF1C222C),
@@ -113,12 +116,13 @@ val RemPalette = EMTCharacterPalette(
     snackbarBg = Color(0xFF262F3E),
     snackbarOn = Color(0xFFE5ECF5),
     previewDots = listOf(Color(0xFF253244), Color(0xFF7FAFD4), Color(0xFF9CB4CC)),
+    bgArtRes = R.drawable.theme_art_rem,
 )
 
 val BeatricePalette = EMTCharacterPalette(
     id = "beatrice",
     title = "Beatrice",
-    subtitle = "Mat Parşömen Sepya",
+    subtitle = "Açık",
     isLight = true,
     bg = Color(0xFFEFEAE0),
     surface = Color(0xFFE5DFD3),
@@ -143,12 +147,13 @@ val BeatricePalette = EMTCharacterPalette(
     snackbarBg = Color(0xFF362E27),
     snackbarOn = Color(0xFFF5EFE6),
     previewDots = listOf(Color(0xFFDAD2C4), Color(0xFF8C5A2B), Color(0xFF944E63)),
+    bgArtRes = R.drawable.theme_art_beatrice,
 )
 
 val SubaruPalette = EMTCharacterPalette(
     id = "subaru",
     title = "Subaru",
-    subtitle = "Mat Grafit & Kehribar",
+    subtitle = "Koyu",
     isLight = false,
     bg = Color(0xFF171619),
     surface = Color(0xFF201E23),
@@ -173,14 +178,152 @@ val SubaruPalette = EMTCharacterPalette(
     snackbarBg = Color(0xFF2D2A32),
     snackbarOn = Color(0xFFECE9E6),
     previewDots = listOf(Color(0xFF2D2A33), Color(0xFFD99866), Color(0xFFC8A66B)),
+    bgArtRes = R.drawable.theme_art_subaru,
 )
 
-val AllCharacterPalettes = listOf(EmiliaPalette, RemPalette, BeatricePalette, SubaruPalette)
+val ReinhardPalette = EMTCharacterPalette(
+    id = "reinhard",
+    title = "Reinhard",
+    subtitle = "Açık",
+    isLight = true,
+    bg = Color(0xFFEEF1F6),
+    surface = Color(0xFFE3E8F0),
+    surfaceAlt = Color(0xFFD7DFEA),
+    accent = Color(0xFFB53B45),
+    accentSoft = Color(0xFFE8D3D6),
+    accentOn = Color(0xFFFCF9F9),
+    accentSoftOn = Color(0xFF5C1920),
+    secondary = Color(0xFF2E6499),
+    text = Color(0xFF1C222D),
+    textSub = Color(0xFF485466),
+    textMuted = Color(0xFF5C697C),
+    divider = Color(0xFFCDD5E0),
+    outline = Color(0xFFA5B1C2),
+    success = Color(0xFF2E7D57),
+    warning = Color(0xFF9B6820),
+    danger = Color(0xFFA63A3A),
+    dangerContainer = Color(0xFFEAD2D5),
+    dangerOn = Color(0xFF6B1E1E),
+    pillBg = Color(0xF2E3E8F0),
+    pillBorder = Color(0xFFC5CFDC),
+    snackbarBg = Color(0xFF242B38),
+    snackbarOn = Color(0xFFF3F6FA),
+    previewDots = listOf(Color(0xFFD7DFEA), Color(0xFFB53B45), Color(0xFF2E6499)),
+    bgArtRes = R.drawable.theme_art_reinhard,
+)
+
+val PriscillaPalette = EMTCharacterPalette(
+    id = "priscilla",
+    title = "Priscilla",
+    subtitle = "Koyu",
+    isLight = false,
+    bg = Color(0xFF181215),
+    surface = Color(0xFF22191D),
+    surfaceAlt = Color(0xFF2D2127),
+    accent = Color(0xFFDE6E7B),
+    accentSoft = Color(0xFF3D1E26),
+    accentOn = Color(0xFF220C10),
+    accentSoftOn = Color(0xFFF7CDD2),
+    secondary = Color(0xFFDDA868),
+    text = Color(0xFFECE3E5),
+    textSub = Color(0xFFB9A5AA),
+    textMuted = Color(0xFF968187),
+    divider = Color(0xFF32242A),
+    outline = Color(0xFF523C45),
+    success = Color(0xFF7BC49A),
+    warning = Color(0xFFD9B26F),
+    danger = Color(0xFFE07B7B),
+    dangerContainer = Color(0xFF422127),
+    dangerOn = Color(0xFFF6CACA),
+    pillBg = Color(0xF222191D),
+    pillBorder = Color(0xFF3D2B33),
+    snackbarBg = Color(0xFF2E2228),
+    snackbarOn = Color(0xFFF2E9EB),
+    previewDots = listOf(Color(0xFF3D1E26), Color(0xFFDE6E7B), Color(0xFFDDA868)),
+    bgArtRes = R.drawable.theme_art_priscilla,
+)
+
+val AlPalette = EMTCharacterPalette(
+    id = "al",
+    title = "Al",
+    subtitle = "Koyu",
+    isLight = false,
+    bg = Color(0xFF141715),
+    surface = Color(0xFF1D221E),
+    surfaceAlt = Color(0xFF272D28),
+    accent = Color(0xFF8BB384),
+    accentSoft = Color(0xFF243324),
+    accentOn = Color(0xFF101A0F),
+    accentSoftOn = Color(0xFFCDE3C9),
+    secondary = Color(0xFFD6895C),
+    text = Color(0xFFE3E6E2),
+    textSub = Color(0xFFA5AEA5),
+    textMuted = Color(0xFF848E84),
+    divider = Color(0xFF2B322C),
+    outline = Color(0xFF475248),
+    success = Color(0xFF7BC49A),
+    warning = Color(0xFFD9B26F),
+    danger = Color(0xFFD97B7B),
+    dangerContainer = Color(0xFF3D2324),
+    dangerOn = Color(0xFFF4CACA),
+    pillBg = Color(0xF21D221E),
+    pillBorder = Color(0xFF363E37),
+    snackbarBg = Color(0xFF272E28),
+    snackbarOn = Color(0xFFE9EDE8),
+    previewDots = listOf(Color(0xFF272D28), Color(0xFF8BB384), Color(0xFFD6895C)),
+    bgArtRes = R.drawable.theme_art_al,
+)
+
+val MadelynPalette = EMTCharacterPalette(
+    id = "madelyn",
+    title = "Madelyn",
+    subtitle = "Koyu",
+    isLight = false,
+    bg = Color(0xFF11171B),
+    surface = Color(0xFF192228),
+    surfaceAlt = Color(0xFF222E36),
+    accent = Color(0xFF67C2C7),
+    accentSoft = Color(0xFF1B3438),
+    accentOn = Color(0xFF0A1C1E),
+    accentSoftOn = Color(0xFFC2ECEF),
+    secondary = Color(0xFFDFB76B),
+    text = Color(0xFFE1EAEC),
+    textSub = Color(0xFF9FB4BA),
+    textMuted = Color(0xFF7D959C),
+    divider = Color(0xFF24323A),
+    outline = Color(0xFF3E535F),
+    success = Color(0xFF7BC49A),
+    warning = Color(0xFFD9B26F),
+    danger = Color(0xFFD97B7B),
+    dangerContainer = Color(0xFF3C2227),
+    dangerOn = Color(0xFFF4CACA),
+    pillBg = Color(0xF2192228),
+    pillBorder = Color(0xFF2E3F49),
+    snackbarBg = Color(0xFF212D35),
+    snackbarOn = Color(0xFFE8F1F3),
+    previewDots = listOf(Color(0xFF1B3438), Color(0xFF67C2C7), Color(0xFFDFB76B)),
+    bgArtRes = R.drawable.theme_art_madelyn,
+)
+
+val AllCharacterPalettes = listOf(
+    EmiliaPalette,
+    RemPalette,
+    BeatricePalette,
+    SubaruPalette,
+    ReinhardPalette,
+    PriscillaPalette,
+    AlPalette,
+    MadelynPalette,
+)
 
 fun paletteForId(id: String?): EMTCharacterPalette = when (id?.lowercase()) {
     "rem" -> RemPalette
     "beatrice", "light" -> BeatricePalette
     "subaru" -> SubaruPalette
+    "reinhard" -> ReinhardPalette
+    "priscilla" -> PriscillaPalette
+    "al" -> AlPalette
+    "madelyn" -> MadelynPalette
     else -> EmiliaPalette
 }
 

@@ -16,7 +16,7 @@ data class ResumeInfo(
 
 data class TranslationProgressInfo(
     val isRunning: Boolean = false,
-    val status: String = "Kaynak ve bölüm seçip başlayabilirsiniz.",
+    val status: String = "Hazır",
     val badge: String = "HAZIR",
     val percent: Int = 0,
     val detail: String = "",

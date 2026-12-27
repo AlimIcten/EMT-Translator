@@ -121,7 +121,7 @@ fun LibraryScreen(
                     .padding(horizontal = 20.dp, vertical = 8.dp),
             ) {
                 Text(
-                    text = if (vm.taggingSpeakers) "Konuşmacılar zeki modelle taranıyor…" else "EPUB hazırlanıyor…",
+                    text = if (vm.taggingSpeakers) "Konuşmacılar taranıyor…" else "EPUB hazırlanıyor…",
                     color = c.accent,
                     fontFamily = PlusJakartaSans,
                     fontWeight = FontWeight.Medium,
@@ -175,14 +175,6 @@ fun LibraryScreen(
                                 vm.setLibrarySearchQuery("")
                                 vm.setLibraryFilterMode("all")
                             },
-                        )
-                    } else if (vm.libraryTotalCount == 0) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Çeviri sekmesinden ilk bölümünüzü çevirebilirsiniz.",
-                            color = c.textMuted,
-                            fontFamily = PlusJakartaSans,
-                            fontSize = 12.sp,
                         )
                     }
                 }
@@ -337,7 +329,7 @@ fun LibraryScreen(
                     if (item.arcNumber > 0) {
                         SheetActionRow(
                             icon = Icons.Outlined.Refresh,
-                            label = "Yeniden Oluştur (Güncelle)",
+                            label = "Yeniden Oluştur",
                             onClick = {
                                 menuItem = null
                                 vm.buildArcOmnibus(item.sourceType, item.arcNumber)
@@ -347,7 +339,7 @@ fun LibraryScreen(
                 } else if (!item.isComplete) {
                     SheetActionRow(
                         icon = Icons.Outlined.PlayArrow,
-                        label = "Çeviriye Devam Et (Formda Seç)",
+                        label = "Çeviriye Devam Et",
                         onClick = {
                             menuItem = null
                             onResumeInTranslate(item.sourceType, item.arcNumber, item.chapterKey)
@@ -397,7 +389,7 @@ fun LibraryScreen(
                         label = when {
                             vm.taggingSpeakers -> "Konuşmacılar taranıyor…"
                             vm.progress.isRunning -> "Konuşmacıları Bul (Çeviri sürüyor)"
-                            else -> "Konuşmacıları Bul (Zeki Model)"
+                            else -> "Konuşmacıları Bul"
                         },
                         enabled = !vm.taggingSpeakers && !vm.progress.isRunning,
                         onClick = {
@@ -408,7 +400,7 @@ fun LibraryScreen(
                     if (item.speakerCount > 0) {
                         SheetActionRow(
                             icon = Icons.Outlined.Refresh,
-                            label = "EPUB'ı Güncelle (Konuşmacılı)",
+                            label = "EPUB'ı Güncelle",
                             onClick = {
                                 menuItem = null
                                 vm.exportChapterEpub(item.chapterId, silent = false, force = true)
@@ -506,12 +498,6 @@ fun LibraryScreen(
                     fontFamily = PlusJakartaSans,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Seçilen Arc'taki tamamlanmış tüm bölümleri tek bir EPUB kitabında birleştirir.",
-                    color = c.textSub,
-                    fontSize = 13.sp,
                 )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

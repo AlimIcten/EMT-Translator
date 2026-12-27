@@ -587,7 +587,7 @@ fun ReaderScreen(
                     Spacer(Modifier.height(10.dp))
                     if (state.speakerCount == 0) {
                         Text(
-                            text = "Bu bölümde henüz konuşmacı etiketi yok. Zeki modelle diyalog konuşmacılarını tarayabilirsiniz (ek API kotası kullanır).",
+                            text = "Henüz konuşmacı etiketi yok. Ek API kotası kullanır.",
                             color = c.textSub,
                             fontFamily = PlusJakartaSans,
                             fontSize = 13.sp,
@@ -595,7 +595,7 @@ fun ReaderScreen(
                         )
                         Spacer(Modifier.height(14.dp))
                         CompactPillButton(
-                            text = if (vm.taggingSpeakers) "Taranıyor…" else "Konuşmacıları Tara (Zeki Model)",
+                            text = if (vm.taggingSpeakers) "Taranıyor…" else "Konuşmacıları Tara",
                             filled = true,
                             enabled = !vm.taggingSpeakers && !vm.progress.isRunning,
                             onClick = {
@@ -617,7 +617,7 @@ fun ReaderScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         CompactPillButton(
-                            text = if (vm.taggingSpeakers) "Taranıyor…" else "Yeniden Tara (Zeki Model)",
+                            text = if (vm.taggingSpeakers) "Taranıyor…" else "Yeniden Tara",
                             filled = false,
                             enabled = !vm.taggingSpeakers && !vm.progress.isRunning,
                             onClick = {
@@ -654,7 +654,7 @@ fun ReaderScreen(
                 ) {
                     val pct = (blk.speakerConfidence * 100f).toInt().coerceIn(0, 100)
                     Text(
-                        text = if (blk.speakerStatus == "approved") "Onaylı Konuşmacı" else "AI Konuşmacı Önerisi · %$pct",
+                        text = if (blk.speakerStatus == "approved") "Onaylı Konuşmacı" else "Konuşmacı · %$pct",
                         color = c.accent,
                         fontFamily = PlusJakartaSans,
                         fontWeight = FontWeight.SemiBold,
@@ -722,7 +722,11 @@ fun ReaderScreen(
 
         if (showThemeSheet) {
             EMTModalBottomSheet(onDismissRequest = { showThemeSheet = false }) {
-                Column(Modifier.padding(bottom = 16.dp)) {
+                Column(
+                    Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 16.dp),
+                ) {
                     Text(
                         text = "Okuyucu Teması",
                         color = c.text,

@@ -209,7 +209,7 @@ class EMTBridge:
         self._recent_logs: List[str] = []
         self._progress: Dict[str, Any] = {
             "is_running": False,
-            "status": "Kaynak ve bölüm seçip başlayabilirsiniz.",
+            "status": "Hazır",
             "badge": "HAZIR",
             "percent": 0,
             "detail": "",

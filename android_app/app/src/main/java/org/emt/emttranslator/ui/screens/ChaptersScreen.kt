@@ -600,7 +600,7 @@ fun ChaptersScreen(
                     .padding(bottom = 20.dp),
             ) {
                 Text(
-                    text = "Kaynak & Arc (Bölümler)",
+                    text = "Kaynak & Arc",
                     color = c.text,
                     fontFamily = PlusJakartaSans,
                     fontWeight = FontWeight.Bold,
@@ -665,7 +665,7 @@ fun ChaptersScreen(
             },
             text = {
                 Text(
-                    text = "Çevrilmiş bölüm metinleri silinmez. Yalnızca kayıtlı bölüm başlığı çevirileri temizlenir; ardından çeviri düğmesiyle zeki model kullanarak yeniden çevirebilirsiniz.",
+                    text = "Çevrilmiş bölüm metinleri silinmez. Yalnızca başlık çevirileri temizlenir; ardından yeniden çevirebilirsiniz.",
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                 )

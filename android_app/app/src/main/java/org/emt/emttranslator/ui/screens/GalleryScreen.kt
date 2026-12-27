@@ -505,7 +505,7 @@ fun GalleryScreen(
                 Spacer(Modifier.height(8.dp))
                 vm.galleryPartialVolumes.forEach { pv ->
                     Text(
-                        text = "Cilt ${pv.volume}: ${pv.availableCount} görsel hazır (kapak/renkli), ${pv.missingCount} çizim henüz Wiki'de yayınlanmadı. Eksikler belirli aralıklarla arka planda otomatik kontrol edilir.",
+                        text = "Cilt ${pv.volume}: ${pv.availableCount} görsel hazır, ${pv.missingCount} çizim henüz yayınlanmadı.",
                         color = c.textSub,
                         fontFamily = PlusJakartaSans,
                         fontSize = 13.sp,
@@ -542,7 +542,7 @@ fun GalleryScreen(
             },
             text = {
                 Text(
-                    text = "Cihaza indirilmiş illüstrasyonlar (${vm.galleryCacheSizeText}) silinecek. Görüntülediğinizde internetten yeniden indirilirler.",
+                    text = "Önbellekteki görseller (${vm.galleryCacheSizeText}) silinecek.",
                     fontFamily = PlusJakartaSans,
                     fontSize = 13.sp,
                 )

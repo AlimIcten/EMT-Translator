@@ -282,4 +282,22 @@ class BridgeContractTest {
         assertEquals("auth_invalid", st.apiKeys[0].blockReason)
         assertEquals(1800, st.apiKeys[0].effectiveCooldownSeconds)
     }
+
+    @Test
+    fun parseSettings_acceptsAllNewCharacterThemeIds() {
+        for (themeId in listOf("reinhard", "priscilla", "al", "madelyn")) {
+            val payload = JSONObject(
+                """
+                {
+                  "ok": true,
+                  "ui_theme": "$themeId",
+                  "ui_reader_theme": "$themeId"
+                }
+                """.trimIndent(),
+            )
+            val st = BridgeParser.parseSettings(payload)
+            assertEquals(themeId, st.uiTheme)
+            assertEquals(themeId, st.uiReaderTheme)
+        }
+    }
 }

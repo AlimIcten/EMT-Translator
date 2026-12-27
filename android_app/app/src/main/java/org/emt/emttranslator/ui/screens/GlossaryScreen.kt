@@ -114,7 +114,7 @@ fun GlossaryScreen(
                         containerColor = c.surface,
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Özel Terimleri Denetle (AI)", color = c.text, fontFamily = PlusJakartaSans) },
+                            text = { Text("Özel Terimleri Denetle", color = c.text, fontFamily = PlusJakartaSans) },
                             onClick = {
                                 showMenu = false
                                 vm.runGlossaryAudit()
@@ -473,7 +473,7 @@ fun GlossaryScreen(
                 if (editIsBase) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Temel sözlük terimi: değişiklik yaparsanız özel karşılık olarak kaydedilir.",
+                        text = "Düzenleme özel karşılık olarak kaydedilir.",
                         color = c.textSub,
                         fontFamily = PlusJakartaSans,
                         fontSize = 12.sp,

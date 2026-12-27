@@ -43,6 +43,16 @@ class AndroidBridgeTests(unittest.TestCase):
                 self.assertEqual(snap["update_check_interval_hours"], 12)
                 self.assertEqual(snap["update_check_interval_label"], "12 Saatte 1")
                 self.assertGreaterEqual(len(snap["interval_options"]), 4)
+
+                # New character themes (v2.6.3)
+                for theme_id in ("reinhard", "priscilla", "al", "madelyn"):
+                    self.assertTrue(json.loads(bridge.save_setting("ui_theme", json.dumps(theme_id)))["ok"])
+                    self.assertTrue(json.loads(bridge.save_setting("ui_reader_theme", json.dumps(theme_id)))["ok"])
+                    s_cur = json.loads(bridge.get_settings_snapshot())
+                    self.assertEqual(s_cur["ui_theme"], theme_id)
+                    self.assertEqual(s_cur["ui_reader_theme"], theme_id)
+                self.assertFalse(json.loads(bridge.save_setting("ui_theme", json.dumps("invalid_theme")))["ok"])
+                self.assertFalse(json.loads(bridge.save_setting("ui_reader_theme", json.dumps("invalid_theme")))["ok"])
             finally:
                 bridge.close()
 
