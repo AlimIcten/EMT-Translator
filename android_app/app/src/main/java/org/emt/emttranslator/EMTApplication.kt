@@ -74,9 +74,26 @@ class EMTApplication : Application(), ImageLoaderFactory {
             if (runtimeReady) return
             extractSeedAssetsIfNeeded()
             if (!Python.isStarted()) {
+                repairCorruptChaquopyCacheIfNeeded()
                 Python.start(AndroidPlatform(this))
             }
             runtimeReady = true
+        }
+    }
+
+    private fun repairCorruptChaquopyCacheIfNeeded() {
+        val chaquopyDir = File(filesDir, "chaquopy")
+        if (!chaquopyDir.isDirectory) return
+        val roots = listOf(
+            File(chaquopyDir, "bootstrap-native"),
+            File(chaquopyDir, "AssetFinder"),
+        )
+        val hasEmptySharedLib = roots.any { root ->
+            root.isDirectory && root.walkTopDown().any { it.isFile && it.name.endsWith(".so") && it.length() == 0L }
+        }
+        if (hasEmptySharedLib) {
+            chaquopyDir.deleteRecursively()
+            getSharedPreferences("chaquopy", MODE_PRIVATE).edit().clear().commit()
         }
     }
 

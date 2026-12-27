@@ -475,6 +475,10 @@ KURALLAR:
                     is_fallback=(attempt > 0), cancel_event=cancel_event,
                     exclude_models=failed_models, max_total_wait=45.0,
                 )
+            except AllKeysExhaustedError:
+                if title_mgr is not self.api_manager and title_mgr.shared_quota_suspected:
+                    self.api_manager.shared_quota_suspected = True
+                raise
             except ModelCooldownError as exc:
                 last_error = exc
                 self.logger.warning(
@@ -544,6 +548,8 @@ KURALLAR:
                     await self._sleep_Responsive(delay, cancel_event)
                     continue
             except AllKeysExhaustedError:
+                if title_mgr is not self.api_manager and title_mgr.shared_quota_suspected:
+                    self.api_manager.shared_quota_suspected = True
                 raise
             except Exception as e:
                 consecutive_transport_errors = 0
@@ -555,6 +561,8 @@ KURALLAR:
             if attempt < max_attempts:
                 await self._sleep_Responsive(delay, cancel_event)
 
+        if title_mgr is not self.api_manager and title_mgr.shared_quota_suspected:
+            self.api_manager.shared_quota_suspected = True
         detail = f": {last_error}" if last_error is not None else ""
         raise TranslationError('TITLE_TRANSLATION_FAILED', f'Başlık çevirisi tüm denemelerde başarısız oldu{detail}')
 

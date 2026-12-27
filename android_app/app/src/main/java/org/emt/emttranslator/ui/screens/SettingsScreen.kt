@@ -251,9 +251,12 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = "${st.aiProviderLabel.uppercase(Locale("tr", "TR"))} API ANAHTARLARI",
+                        text = "API ANAHTARLARI",
                         color = c.accent,
                         fontFamily = PlusJakartaSans,
                         fontWeight = FontWeight.SemiBold,

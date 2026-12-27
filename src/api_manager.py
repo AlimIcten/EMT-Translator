@@ -463,6 +463,10 @@ class APIKeyManager:
             try:
                 return self.get_next(is_fallback=is_fallback, exclude_models=exclude_models)
             except ModelCooldownError as exc:
+                # Uzun bekleme (>5 dk: ör. günlük kota / bakiye yetersiz) varsa
+                # saatlerce uyumak yerine doğrudan yapısal hata fırlat.
+                if exc.retry_after > self.OVERLOAD_MAX_COOLDOWN:
+                    self._raise_exhausted()
                 if max_total_wait is not None:
                     remaining = max_total_wait - waited
                     if remaining <= 0 or exc.retry_after > remaining:

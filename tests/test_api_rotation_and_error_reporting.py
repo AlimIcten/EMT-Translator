@@ -290,6 +290,24 @@ class RotationAndHealthAwareTests(unittest.TestCase):
 
         self.assertEqual(calls["n"], MAX_CONSECUTIVE_TRANSPORT_ERRORS)
 
+    def test_get_next_async_fails_fast_on_long_daily_quota_cooldown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = {"t": datetime(2026, 1, 15, 0, 0, tzinfo=timezone.utc).timestamp()}
+            budget = APIBudget(Path(tmp), rpm=120, min_delay=0.0, clock=lambda: now["t"])
+            mgr = APIKeyManager(
+                [APIKeySlot("k1", ["gemini-4-helium"]), APIKeySlot("k2", ["gemini-4-helium"])],
+                budget=budget,
+                rotate_keys=True,
+                provider="gemini",
+            )
+            mgr.apply_http_error(mgr.model_configs[0], APIHTTPError(429, reason="DAILY_QUOTA_EXHAUSTED"))
+            mgr.apply_http_error(mgr.model_configs[1], APIHTTPError(429, reason="DAILY_QUOTA_EXHAUSTED"))
+            with self.assertRaises(AllKeysExhaustedError) as ctx:
+                asyncio.run(mgr.get_next_async())
+            self.assertEqual(ctx.exception.category, "daily_quota")
+            self.assertTrue(ctx.exception.shared_quota_suspected)
+            self.assertGreater(ctx.exception.cooldown_seconds, 20000)
+
 
 class PreflightOutcomeAndBridgeTests(unittest.TestCase):
     def test_preflight_blocks_all_auth_invalid_and_allows_short_cooldown(self):
