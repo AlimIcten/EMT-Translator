@@ -11,11 +11,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,21 +43,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -78,6 +71,61 @@ import org.emt.emttranslator.ui.theme.PlusJakartaSans
 import org.emt.emttranslator.ui.theme.paletteForId
 
 @Composable
+fun TranslateBackgroundArt(
+    themeId: String,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalEMTColors.current
+    val palette = paletteForId(themeId)
+    Box(modifier = modifier) {
+        Crossfade(
+            targetState = palette.bgArtRes,
+            animationSpec = tween(220),
+            label = "translateCharArt",
+            modifier = Modifier.fillMaxSize(),
+        ) { resId ->
+            Image(
+                painter = painterResource(resId),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.BottomCenter,
+                alpha = if (palette.isLight) 0.62f else 0.45f,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 8.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to c.bg,
+                        0.06f to c.bg.copy(alpha = 0.90f),
+                        0.15f to c.bg.copy(alpha = 0.22f),
+                        0.29f to Color.Transparent,
+                        0.86f to Color.Transparent,
+                        0.98f to c.bg.copy(alpha = if (palette.isLight) 0.42f else 0.72f),
+                        1.00f to c.bg.copy(alpha = 0.95f),
+                    ),
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0.00f to c.bg.copy(alpha = 0.11f),
+                        0.14f to Color.Transparent,
+                        0.86f to Color.Transparent,
+                        1.00f to c.bg.copy(alpha = 0.11f),
+                    ),
+                ),
+        )
+    }
+}
+
+@Composable
 fun TranslateScreen(
     vm: EMTViewModel,
     onOpenSettings: () -> Unit,
@@ -85,7 +133,6 @@ fun TranslateScreen(
     onCopyText: (String, String) -> Unit,
 ) {
     val c = LocalEMTColors.current
-    val palette = paletteForId(vm.themeId)
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var showArcSheet by remember { mutableStateOf(false) }
@@ -93,91 +140,12 @@ fun TranslateScreen(
     var showToolsMenu by remember { mutableStateOf(false) }
     var showModelModeSheet by remember { mutableStateOf(false) }
     var confirmResetMode by remember { mutableStateOf<String?>(null) } // "range" or "all"
-    val density = LocalDensity.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    var restingHeightPx by remember { mutableIntStateOf(0) }
-    var currentHeightPx by remember { mutableIntStateOf(0) }
-    var lastWidthPx by remember { mutableIntStateOf(0) }
-    val artShiftDownPx = if (imeBottomPx > 0) {
-        if (restingHeightPx > currentHeightPx) restingHeightPx - currentHeightPx else imeBottomPx
-    } else {
-        0
-    }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .clipToBounds()
-            .onSizeChanged { size ->
-                if (size.width != lastWidthPx) {
-                    lastWidthPx = size.width
-                    restingHeightPx = if (imeBottomPx == 0) size.height else 0
-                }
-                currentHeightPx = size.height
-                if (imeBottomPx == 0 && size.height > 0) {
-                    restingHeightPx = size.height
-                }
-            },
+            .verticalScroll(rememberScrollState()),
     ) {
-        // Bottom atmospheric character illustration (TranslateScreen only: 45% dark / 62% light, 13% fade, centered)
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(380.dp)
-                .graphicsLayer { translationY = artShiftDownPx.toFloat() },
-        ) {
-            Crossfade(
-                targetState = palette.bgArtRes,
-                animationSpec = tween(220),
-                label = "translateCharArt",
-                modifier = Modifier.fillMaxSize(),
-            ) { resId ->
-                Image(
-                    painter = painterResource(resId),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.BottomCenter,
-                    alpha = if (palette.isLight) 0.62f else 0.45f,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = 8.dp),
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.00f to c.bg,
-                            0.06f to c.bg.copy(alpha = 0.90f),
-                            0.15f to c.bg.copy(alpha = 0.22f),
-                            0.29f to Color.Transparent,
-                            0.86f to Color.Transparent,
-                            0.98f to c.bg.copy(alpha = if (palette.isLight) 0.42f else 0.72f),
-                            1.00f to c.bg.copy(alpha = 0.95f),
-                        ),
-                    ),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            0.00f to c.bg.copy(alpha = 0.11f),
-                            0.14f to Color.Transparent,
-                            0.86f to Color.Transparent,
-                            1.00f to c.bg.copy(alpha = 0.11f),
-                        ),
-                    ),
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
-        ) {
             EMTTopBar(
                 title = "EMT Translator",
                 onOpenSettings = onOpenSettings,
@@ -758,7 +726,6 @@ fun TranslateScreen(
         }
 
         Spacer(Modifier.height(24.dp))
-        }
     }
 
     if (showModelModeSheet) {
