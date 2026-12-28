@@ -683,8 +683,10 @@ class TOCManager:
                     raise
                 except ModelCooldownError as exc:
                     last_error = exc
+                    wait_kind = "hız sınırı beklemesinde" if getattr(exc, "category", "") == "rpm_limit" else "yoğunluk beklemesinde"
                     self.logger.warning(
-                        "Fihrist başlıkları için tüm zeki modeller yoğunluk beklemesinde (%.0fs); deneme sonlandırılıyor.",
+                        "Fihrist başlıkları için tüm zeki modeller %s (%.0fs); deneme sonlandırılıyor.",
+                        wait_kind,
                         exc.retry_after,
                     )
                     break

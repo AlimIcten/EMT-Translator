@@ -139,7 +139,11 @@ class WorkflowTests(fixtures.IsolatedFixtures):
         state = self.state(); state.source_type = 'syosetu'; state.arc_title = '第七章'
         state.chapter_title = '始まり'; self.cp.save(state)
         pipeline = self.pipeline()
-        pipeline.translator.translate_title.side_effect = [TranslationError('TITLE_TRANSLATION_FAILED'), 'Bölüm 1: Başlangıç']
+        pipeline.translator.translate_title.side_effect = [
+            TranslationError('TITLE_TRANSLATION_FAILED'),
+            'Bölüm 1: Başlangıç',
+            TranslationError('TITLE_TRANSLATION_FAILED'),
+        ]
         self.assertFalse(await pipeline.translate_chapter(arc_number=7, relative_index=1, source='syosetu'))
         restored = self.cp.load(state.chapter_id)
         self.assertEqual(restored.arc_title_status, 'failed')

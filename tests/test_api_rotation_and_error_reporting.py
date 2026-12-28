@@ -9,24 +9,26 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from src.android_bridge import EMTBridge
 from src.api_budget import APIBudget, seconds_until_next_pacific_midnight
 from src.api_manager import APIKeyManager, APIKeySlot, preflight_api_pool
-from src.config import APIKeyEntry, Config
+from src.config import APIKeyEntry, Config, OutputConfig
 from src.exceptions import (
     APIHTTPError,
     APIPairUnavailableError,
     APITransportError,
     AllKeysExhaustedError,
+    ModelCooldownError,
     TranslationError,
 )
-from src.gemini_client import post_openai_json_sync
-from src.pipeline import TranslationJobOutcome, TranslationPipeline
+from src.gemini_client import GeminiClient, post_openai_json_sync
+from src.glossary import Glossary
+from src.pipeline import TranslationJobOutcome, TranslationPipeline, _classify_translation_exception
 from src.rate_limiter import RateLimiter
 from src.translation_controller import TranslationController
-from src.translator import GeminiTranslator, MAX_CONSECUTIVE_TRANSPORT_ERRORS
+from src.translator import GeminiTranslator, MAX_CONSECUTIVE_TRANSPORT_ERRORS, TranslationResult
 
 
 class PacificMidnightTests(unittest.TestCase):
@@ -493,6 +495,248 @@ class PreflightOutcomeAndBridgeTests(unittest.TestCase):
             r_err = json.loads(bridge.test_api_key(0, http_request=boom))
             self.assertFalse(r_err["ok"])
             self.assertIn("zaman aşımı", r_err["error"].lower())
+
+
+class TitleRecoveryAndFallbackRegressionTests(unittest.TestCase):
+    def test_model_cooldown_error_distinguishes_rpm_limit_from_server_overload(self):
+        # In-memory manager (budget=None): RPM 429 vs 503 overload vs recovery
+        mgr = APIKeyManager([APIKeySlot("k1", ["m1"])])
+        pair = mgr.model_configs[0]
+        mgr.mark_rate_limited(pair, cooldown=60.0, budget_reason="rpm_limit")
+        with self.assertRaises(ModelCooldownError) as rpm_ctx:
+            mgr.get_next()
+        self.assertEqual(rpm_ctx.exception.category, "rpm_limit")
+        cat, msg, action, cool, _ = _classify_translation_exception(rpm_ctx.exception)
+        self.assertEqual(cat, "rpm_limit")
+        self.assertIn("hız sınırı", msg.lower())
+        self.assertEqual(action, "retry")
+        self.assertEqual(cool, 60)
+
+        # Recover pair -> record_tokens clears stale memory error reason
+        mgr.record_tokens(pair, 10)
+        pair._cooldown_until = 0.0
+        mgr.mark_model_overloaded("m1", retry_after=30.0, status_code=503)
+        with self.assertRaises(ModelCooldownError) as ov_ctx:
+            mgr.get_next()
+        self.assertEqual(ov_ctx.exception.category, "overloaded")
+        cat2, msg2, _, _, _ = _classify_translation_exception(ov_ctx.exception)
+        self.assertEqual(cat2, "overloaded")
+        self.assertIn("yoğunluk", msg2.lower())
+
+        # Persistent budget manager: RPM 429 keeps rpm_limit category
+        with tempfile.TemporaryDirectory() as tmp:
+            now = 1793059200.0
+            budget = APIBudget(Path(tmp), rpm=60, min_delay=0.0, clock=lambda: now)
+            bmgr = APIKeyManager([APIKeySlot("k1", ["m1"])], budget=budget)
+            bpair = bmgr.model_configs[0]
+            bmgr.apply_http_error(bpair, APIHTTPError(429))
+            with self.assertRaises(ModelCooldownError) as brpm_ctx:
+                bmgr.get_next()
+            self.assertEqual(brpm_ctx.exception.category, "rpm_limit")
+
+        # TITLE_TRANSLATION_FAILED wrapping RPM ModelCooldownError classifies as rpm_limit
+        wrapped_rpm = TranslationError(
+            "TITLE_TRANSLATION_FAILED",
+            "Başlık çevirisi tüm denemelerde başarısız oldu: Tüm zeki modeller hız sınırı beklemesinde (~60s)",
+        )
+        wcat, _, _, _, _ = _classify_translation_exception(wrapped_rpm)
+        self.assertEqual(wcat, "rpm_limit")
+
+    def test_multikey_http_400_fallback_payload_succeeds_without_sibling_abort(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = {"t": 1793059200.0}
+            budget = APIBudget(Path(tmp), rpm=120, min_delay=1.5, clock=lambda: now["t"])
+            mgr = APIKeyManager(
+                [APIKeySlot("kA", ["gemini-4-helium"]), APIKeySlot("kB", ["gemini-4-helium"])],
+                budget=budget,
+                rotate_keys=True,
+            )
+            calls = []
+
+            def fake_post(url, params, payload, timeout=90.0):
+                calls.append((params["key"], payload))
+                if len(calls) == 1:
+                    raise APIHTTPError(400)
+                return {
+                    "candidates": [{"content": {"parts": [{"text": "Ok"}]}, "finishReason": "STOP"}],
+                    "usageMetadata": {"totalTokenCount": 5},
+                }
+
+            async def fast_sleep(_d, _ev=None):
+                now["t"] += 2.0
+
+            client = GeminiClient(mgr, RateLimiter(rpm=120, min_delay=0.0), post=fake_post)
+            pair_a = mgr.get_next()
+            with patch("src.api_manager.interruptible_sleep", side_effect=fast_sleep):
+                resp = asyncio.run(
+                    client.generate(pair_a, {"primary": True}, fallback_payload={"fallback": True})
+                )
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][1], {"primary": True})
+            self.assertEqual(calls[1][1], {"fallback": True})
+            self.assertEqual(calls[0][0], calls[1][0])
+            self.assertIn("candidates", resp)
+
+            # External block/disable MUST still raise APIPairUnavailableError even when allow_sibling_switch=False
+            budget.block(pair_a.key, pair_a.model_name, disabled=True, reason="model_not_found")
+            with self.assertRaises(APIPairUnavailableError):
+                asyncio.run(mgr.acquire_usage(pair_a, allow_sibling_switch=False))
+
+    def test_title_fallback_payload_has_expanded_token_budget(self):
+        seen_payloads = []
+
+        def fake_post(url, params, payload, timeout=90.0):
+            seen_payloads.append(payload)
+            if len(seen_payloads) == 1:
+                raise APIHTTPError(400)
+            return {
+                "candidates": [{"content": {"parts": [{"text": "Arkadaşlar"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"totalTokenCount": 12},
+            }
+
+        mgr = APIKeyManager([APIKeySlot("k1", ["gemini-4-helium"])])
+        tr = GeminiTranslator(mgr, RateLimiter(rpm=60, min_delay=0.0), post=fake_post, thinking_level="low")
+        out = asyncio.run(tr.translate_title("Chapter 1: Friends", source_type="wct", chapter_key="1"))
+        self.assertEqual(out, "Bölüm 1: Arkadaşlar")
+        self.assertEqual(len(seen_payloads), 2)
+        self.assertEqual(seen_payloads[0]["generationConfig"]["maxOutputTokens"], 512)
+        self.assertGreaterEqual(seen_payloads[1]["generationConfig"]["maxOutputTokens"], 2048)
+
+    def test_transient_title_failure_recovers_after_paragraphs_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(
+                api_keys=[APIKeyEntry(key="k1", models=["gemini-4-helium"])],
+                models=["gemini-4-helium"],
+                output=OutputConfig(epub_dir=str(root / "epub"), checkpoint_dir=str(root / "cp")),
+            )
+            pipe = TranslationPipeline(cfg)
+            state = pipe.checkpoint.create_state(
+                chapter_id="arc7_chapter1",
+                paragraphs=["Hello world.", "Second paragraph."],
+                chapter_title="Chapter 1: Beginning",
+                arc_title="Arc 7",
+                arc_number=7,
+                source_url="https://example.org/1",
+                source_type="wct",
+            )
+            pipe.checkpoint.save(state)
+            pipe.translator = type("T", (), {})()
+            pipe.translator.status_callback = None
+            pipe.translator.last_title_model = "gemini-4-helium"
+            title_waits = []
+
+            async def fake_translate_title(*args, **kwargs):
+                title_waits.append(kwargs.get("max_cooldown_wait"))
+                if len(title_waits) == 1:
+                    raise TranslationError("TITLE_TRANSLATION_FAILED", "Başlık çevirisi başarısız: yoğunluk beklemesinde")
+                return "Bölüm 1: Başlangıç"
+
+            async def fake_batch(paragraphs, on_chunk_done=None, **kwargs):
+                items = [(i, TranslationResult(p, f"Çeviri {i}", model_used="gemini-4-helium")) for i, p in enumerate(paragraphs)]
+                if on_chunk_done:
+                    on_chunk_done(items)
+                return [r for _, r in items]
+
+            pipe.translator.translate_title = AsyncMock(side_effect=fake_translate_title)
+            pipe.translator.translate_batch = AsyncMock(side_effect=fake_batch)
+            pipe.translator.extract_new_glossary_terms = AsyncMock(return_value=[])
+
+            with patch("src.pipeline.build_epub_from_state") as build_epub:
+                ok = asyncio.run(pipe.translate_chapter(arc_number=7, relative_index=1, source="wct"))
+            self.assertTrue(ok)
+            build_epub.assert_called_once()
+            self.assertEqual(title_waits, [20.0, 70.0])
+            restored = pipe.checkpoint.load(state.chapter_id)
+            self.assertEqual(restored.title_status, "completed")
+            self.assertEqual(restored.text_status, "completed")
+            self.assertEqual(restored.translated_chapter_title, "Bölüm 1: Başlangıç")
+
+    def test_title_only_resume_uses_extended_cooldown_wait_and_no_double_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(
+                api_keys=[APIKeyEntry(key="k1", models=["gemini-4-helium"])],
+                models=["gemini-4-helium"],
+                output=OutputConfig(epub_dir=str(root / "epub"), checkpoint_dir=str(root / "cp")),
+            )
+            pipe = TranslationPipeline(cfg)
+            state = pipe.checkpoint.create_state(
+                chapter_id="arc7_chapter1",
+                paragraphs=["Hello world."],
+                chapter_title="Chapter 1: Beginning",
+                arc_title="Arc 7",
+                arc_number=7,
+                source_url="https://example.org/1",
+                source_type="wct",
+            )
+            state.translated_paragraphs = ["Merhaba dünya."]
+            state.current_index = 1
+            state.text_status = "completed"
+            pipe.checkpoint.save(state)
+            pipe.translator = type("T", (), {})()
+            pipe.translator.status_callback = None
+            pipe.translator.last_title_model = ""
+            pipe.translator.translate_title = AsyncMock(
+                side_effect=TranslationError(
+                    "TITLE_TRANSLATION_FAILED",
+                    "Başlık çevirisi tüm denemelerde başarısız oldu: Tüm zeki modeller hız sınırı beklemesinde (~60s)",
+                )
+            )
+            pipe.translator.translate_batch = AsyncMock()
+            pipe.translator.extract_new_glossary_terms = AsyncMock(return_value=[])
+
+            ok = asyncio.run(pipe.translate_chapter(arc_number=7, relative_index=1, source="wct"))
+            self.assertFalse(ok)
+            pipe.translator.translate_title.assert_awaited_once()
+            self.assertEqual(pipe.translator.translate_title.call_args.kwargs.get("max_cooldown_wait"), 70.0)
+            self.assertIsNotNone(pipe._last_chapter_error)
+            self.assertEqual(pipe._last_chapter_error[0], "rpm_limit")
+
+    def test_pre_scan_and_extract_glossary_skip_immediately_on_long_cooldown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gpath = Path(tmp) / "glossary.json"
+            gpath.write_text("{}", encoding="utf-8")
+            glossary = Glossary(gpath)
+            smart_mgr = APIKeyManager([APIKeySlot("k1", ["gemini-4-helium"])])
+            smart_mgr.mark_model_overloaded("gemini-4-helium", retry_after=120.0, status_code=503)
+            main_mgr = APIKeyManager([APIKeySlot("k1", ["gemini-3.5-flash-lite"])])
+            tr = GeminiTranslator(
+                main_mgr,
+                RateLimiter(rpm=60, min_delay=0.0),
+                glossary=glossary,
+                smart_api_manager=smart_mgr,
+                post=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Network call forbidden")),
+            )
+            paras = [
+                "Zarestia watched Kararagi calmly.",
+                "Zarestia spoke over Kararagi again.",
+                "Zarestia vanished from Kararagi.",
+            ]
+            with patch("src.api_manager.interruptible_sleep", side_effect=AssertionError("Must not sleep on long cooldown")):
+                self.assertEqual(asyncio.run(tr.pre_scan_chapter_terms(paras, source_type="wct")), [])
+                self.assertEqual(
+                    asyncio.run(tr.extract_new_glossary_terms(paras, ["x"] * len(paras), source_type="wct")),
+                    [],
+                )
+
+    def test_reenable_api_blocks_clears_smart_fallback_models_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bridge = EMTBridge(str(root))
+            key = "AIzaSyFakeReenableKey1234567890"
+            bridge.session.save_user_api_key(key)
+            # Active configured model list has ONLY lite model
+            bridge.session.save_user_models(["gemini-3.5-flash-lite"])
+            budget = APIBudget(root)
+            # Smart fallback model used for titles is blocked in budget
+            budget.block(key, "gemini-4-helium", seconds=1800.0, reason="daily_quota")
+            self.assertEqual(budget.availability([(key, "gemini-4-helium", 2000, 2000)])[0][0], False)
+
+            res = json.loads(bridge.reenable_api_blocks(clear_cooldowns=True))
+            self.assertTrue(res["ok"])
+            self.assertGreaterEqual(res["reopened"], 1)
+            self.assertEqual(budget.availability([(key, "gemini-4-helium", 2000, 2000)])[0], (True, 0.0))
 
 
 if __name__ == "__main__":

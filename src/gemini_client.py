@@ -373,7 +373,9 @@ class GeminiClient:
                     await self.rate_limiter.acquire(cancel_event=cancel_event, pair_key=pair_key, pair_rpm=pair_rpm)
                 if cancel_event and cancel_event.is_set():
                     raise TranslationCancelledError()
-                attempt_id = await self.api_manager.acquire_usage(key_config, cancel_event, pair_rpm=pair_rpm)
+                attempt_id = await self.api_manager.acquire_usage(
+                    key_config, cancel_event, pair_rpm=pair_rpm, allow_sibling_switch=(variant == 0)
+                )
                 if persistent:
                     self.rate_limiter.record_dispatch(pair_key=pair_key)
                 try:
@@ -416,7 +418,9 @@ class GeminiClient:
                 )
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError()
-            attempt_id = await self.api_manager.acquire_usage(key_config, cancel_event, pair_rpm=pair_rpm)
+            attempt_id = await self.api_manager.acquire_usage(
+                key_config, cancel_event, pair_rpm=pair_rpm, allow_sibling_switch=(variant == 0)
+            )
             if persistent:
                 self.rate_limiter.record_dispatch(pair_key=pair_key)
             try:

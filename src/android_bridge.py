@@ -1835,7 +1835,21 @@ class EMTBridge:
             cfg = self.session.get_config(reload=True)
             keys = self._all_api_keys(cfg)
             models = self._current_models(cfg)
-            candidates = [(k, m) for k in keys for m in models]
+            all_models = list(dict.fromkeys(models))
+            if self._active_provider() == "gemini":
+                try:
+                    from .config import DEFAULT_GEMINI_MODELS
+                    from .model_discovery import ModelDiscoveryManager, select_smart_models
+                    cached = ModelDiscoveryManager(self._root).get_cached_models()
+                    smart_models = select_smart_models(
+                        all_models, cached_models=cached, defaults=DEFAULT_GEMINI_MODELS
+                    )
+                    for sm in smart_models:
+                        if sm not in all_models:
+                            all_models.append(sm)
+                except Exception:
+                    pass
+            candidates = [(k, m) for k in keys for m in all_models]
             if not candidates:
                 return _json_err("Kayıtlı API anahtarı bulunamadı.", code="empty")
             budget = APIBudget(self._root)

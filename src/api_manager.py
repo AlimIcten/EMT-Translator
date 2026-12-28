@@ -379,7 +379,10 @@ class APIKeyManager:
             if not self._active_configs:
                 remaining = self._cooldown_remaining()
                 if remaining > 0:
-                    raise ModelCooldownError(remaining)
+                    cat, _, _ = self.diagnose_exhaustion()
+                    if cat not in ("rpm_limit", "overloaded", "daily_quota", "billing_empty"):
+                        cat = "overloaded"
+                    raise ModelCooldownError(remaining, category=cat)
                 self._raise_exhausted()
 
             candidates = self._active_configs
@@ -502,7 +505,14 @@ class APIKeyManager:
             cooldown,
         )
 
-    async def acquire_usage(self, config, cancel_event=None, *, pair_rpm: Optional[int] = None):
+    async def acquire_usage(
+        self,
+        config,
+        cancel_event=None,
+        *,
+        pair_rpm: Optional[int] = None,
+        allow_sibling_switch: bool = True,
+    ):
         """Reserve the persistent budget without holding a lock while waiting."""
         if self.budget is None:
             if cancel_event and cancel_event.is_set():
@@ -540,7 +550,7 @@ class APIKeyManager:
                 self._update_active_configs()
                 raise APIPairUnavailableError()
             # Aynı modelde başka bir anahtar hemen hazırsa beklemeden ona geç.
-            if self.rotate_keys and len(self.slots) > 1 and (
+            if allow_sibling_switch and self.rotate_keys and len(self.slots) > 1 and (
                 self_snap["pair_rpm_wait"] > 0.0 or self_snap["key_delay_wait"] > 0.0
             ):
                 self._update_active_configs()
@@ -592,6 +602,8 @@ class APIKeyManager:
             self.budget.finish(attempt_id, tokens)
         self._overload_strikes.pop(config.model_name, None)
         with self._usage_lock:
+            self._last_error_reasons.pop(f"pair:{id(config.slot)}:{config.model_name}", None)
+            self._last_error_reasons.pop(f"key:{id(config.slot)}", None)
             if tokens is not None:
                 config.slot.total_tokens += tokens
                 config.slot.unknown_usage_requests -= 1
@@ -620,6 +632,7 @@ class APIKeyManager:
             matching_pairs = [pair for pair in self.model_configs if pair.model_name == model_name]
             for pair in matching_pairs:
                 pair._cooldown_until = max(pair._cooldown_until, until)
+                self._last_error_reasons[f"pair:{id(pair.slot)}:{pair.model_name}"] = "server_overload"
         if self.budget is not None:
             for pair in matching_pairs:
                 self.budget.block(pair.key, model_name, seconds=cooldown, reason="server_overload")

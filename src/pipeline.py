@@ -133,6 +133,8 @@ def _classify_translation_exception(exc: Exception) -> Tuple[str, str, str, int,
         return "network", msg, "retry", 0, False
     if isinstance(exc, ModelCooldownError):
         cool = int(round(float(getattr(exc, "retry_after", 0.0) or 0.0)))
+        if getattr(exc, "category", "overloaded") == "rpm_limit":
+            return "rpm_limit", f"Tüm modeller hız sınırı beklemesinde (~{max(1, cool)}s).", "retry", cool, False
         return "overloaded", f"Tüm modeller yoğunluk beklemesinde (~{max(1, cool)}s).", "retry", cool, False
     if isinstance(exc, APIBudgetError):
         return "budget", str(exc).strip() or "API bütçe kaydı doğrulanamadı.", "view_logs", 0, False
@@ -160,7 +162,7 @@ def _classify_translation_exception(exc: Exception) -> Tuple[str, str, str, int,
             return "billing_empty", "API hesabınızda bakiye/kredi yetersiz (HTTP 402).", "open_settings", 0, False
         if "http 404" in low or "model_not_found" in low:
             return "model_not_found", "Seçili model bu sağlayıcıda bulunamadı (HTTP 404).", "open_settings", 0, False
-        if "http 429" in low or "rate limit" in low or "kota" in low:
+        if "http 429" in low or "rate limit" in low or "hız sınırı" in low or "kota" in low:
             return "rpm_limit", cleaned or "API hız veya kota sınırına takıldı.", "reenable_blocks", 0, False
         if "http 5" in low or "overloaded" in low or "yoğun" in low:
             return "overloaded", cleaned or "API sunucusu geçici olarak yoğun.", "retry", 0, False
@@ -609,6 +611,120 @@ class TranslationPipeline:
                                else create_translator(self.config))
             self.translator.status_callback = self.notify_status
 
+    async def _try_translate_arc_title(
+        self,
+        state: TranslationState,
+        *,
+        max_cooldown_wait: float = 45.0,
+    ) -> bool:
+        if not (state.source_type == "syosetu" and state.arc_number > 0 and state.arc_title and state.arc_title_status != 'completed'):
+            return True
+        cached_arc_title = self.arc_manager.get_translated_title(state.arc_number)
+        if cached_arc_title and _valid_title(state.arc_title, cached_arc_title, 'syosetu'):
+            state.arc_title = cached_arc_title
+            state.arc_title_status = 'completed'
+            self._invalidate_outputs(state)
+            self.checkpoint.save(state)
+            return True
+        try:
+            self._check_cancelled()
+            arc_res = await self.translator.translate_title(
+                state.arc_title,
+                source_type="syosetu",
+                cancel_event=self.cancel_event,
+                is_arc_title=True,
+                max_cooldown_wait=max_cooldown_wait,
+            )
+            if not _valid_title(state.arc_title, arc_res, 'syosetu'):
+                raise TranslationError('TITLE_TRANSLATION_FAILED', 'Arc başlığı geçerli çevrilmedi')
+            self.arc_manager.set_translated_title(state.arc_number, arc_res)
+            state.arc_title = arc_res
+            state.arc_title_status = 'completed'
+            self._invalidate_outputs(state)
+            self.checkpoint.save(state)
+            return True
+        except (CheckpointError, APIBudgetError):
+            raise
+        except (TranslationCancelledError, AllKeysExhaustedError):
+            state.status = 'interrupted'
+            self.checkpoint.save(state)
+            raise
+        except Exception as e:
+            state.arc_title_status = 'failed'
+            cat, summary, _action, _cool, _shared = _classify_translation_exception(e)
+            self._mark_failed(state, f'Arc başlığı çevrilemedi: {summary}', category=cat)
+            return False
+
+    async def _try_translate_chapter_title(
+        self,
+        state: TranslationState,
+        rel_key_str: str,
+        *,
+        max_cooldown_wait: float = 45.0,
+    ) -> bool:
+        if state.translated_chapter_title or not state.chapter_title:
+            return True
+        toc_mgr = None
+        reused_toc_title = ""
+        if rel_key_str and state.arc_number > 0:
+            try:
+                if self.services is not None:
+                    toc_mgr = self.services.get_toc_manager()
+                else:
+                    from .config import get_platform_paths as _get_platform_paths
+                    from .toc_manager import TOCManager
+                    toc_mgr = TOCManager(_get_platform_paths()[1], log=self.logger)
+                reused_toc_title = toc_mgr.get_smart_translated_title(
+                    state.source_type, state.arc_number, rel_key_str
+                )
+            except Exception:
+                reused_toc_title = ""
+        if reused_toc_title and _valid_title(state.chapter_title, reused_toc_title, state.source_type):
+            state.translated_chapter_title = reused_toc_title
+            state.title_status = 'completed'
+            self._invalidate_outputs(state)
+            self.checkpoint.save(state)
+            return True
+        try:
+            self._check_cancelled()
+            title_res = await self.translator.translate_title(
+                state.chapter_title,
+                source_type=state.source_type,
+                cancel_event=self.cancel_event,
+                chapter_key=rel_key_str,
+                max_cooldown_wait=max_cooldown_wait,
+            )
+            if not _valid_title(state.chapter_title, title_res, state.source_type):
+                raise TranslationError('TITLE_TRANSLATION_FAILED', 'Bölüm başlığı geçerli çevrilmedi')
+            state.translated_chapter_title = title_res
+            state.title_status = 'completed'
+            self._invalidate_outputs(state)
+            self.checkpoint.save(state)
+            if toc_mgr is not None and rel_key_str and state.arc_number > 0:
+                try:
+                    toc_mgr.set_translated_title(
+                        state.source_type,
+                        state.arc_number,
+                        rel_key_str,
+                        title_res,
+                        original_title=state.chapter_title,
+                        title_model=str(getattr(self.translator, "last_title_model", "") or ""),
+                    )
+                except Exception as sync_exc:
+                    self.logger.debug("TOC başlığı geri yazılamadı: %s", sync_exc)
+            return True
+        except (CheckpointError, APIBudgetError):
+            raise
+        except (TranslationCancelledError, AllKeysExhaustedError):
+            state.status = 'interrupted'
+            self.checkpoint.save(state)
+            raise
+        except Exception as e:
+            state.title_status = 'failed'
+            cat, summary, _action, _cool, _shared = _classify_translation_exception(e)
+            self._mark_failed(state, f'Bölüm başlığı çevrilemedi: {summary}', category=cat)
+            return False
+
     async def _fetch_from_source(
         self,
         arc_number: int,
@@ -828,98 +944,14 @@ class TranslationPipeline:
                 self.logger.warning("Devam imleci güncellenemedi (çeviri devam ediyor): %s", exc)
         self._ensure_translator()
 
+        has_pending_paragraphs = _compute_contiguous_index(state) < state.total_paragraphs
+        initial_title_wait = 20.0 if has_pending_paragraphs else 70.0
+
         # 3. Arc Başlığı Çevirisi
-        if state.source_type == "syosetu" and state.arc_number > 0 and state.arc_title and state.arc_title_status != 'completed':
-            cached_arc_title = self.arc_manager.get_translated_title(state.arc_number)
-            if cached_arc_title and _valid_title(state.arc_title, cached_arc_title, 'syosetu'):
-                state.arc_title = cached_arc_title
-                state.arc_title_status = 'completed'
-                self._invalidate_outputs(state)
-                self.checkpoint.save(state)
-            else:
-                try:
-                    self._check_cancelled()
-                    arc_res = await self.translator.translate_title(
-                        state.arc_title,
-                        source_type="syosetu",
-                        cancel_event=self.cancel_event,
-                        is_arc_title=True,
-                    )
-                    if not _valid_title(state.arc_title, arc_res, 'syosetu'):
-                        raise TranslationError('TITLE_TRANSLATION_FAILED', 'Arc başlığı geçerli çevrilmedi')
-                    self.arc_manager.set_translated_title(state.arc_number, arc_res)
-                    state.arc_title = arc_res
-                    state.arc_title_status = 'completed'
-                    self._invalidate_outputs(state)
-                    self.checkpoint.save(state)
-                except (CheckpointError, APIBudgetError):
-                    raise
-                except (TranslationCancelledError, AllKeysExhaustedError):
-                    state.status = 'interrupted'
-                    self.checkpoint.save(state)
-                    raise
-                except Exception as e:
-                    state.arc_title_status = 'failed'
-                    self._mark_failed(state, f'Arc başlığı çevrilemedi: {e}')
+        await self._try_translate_arc_title(state, max_cooldown_wait=initial_title_wait)
 
         # 4. Bölüm Başlığı Çevirisi (önce akıllı modelle çevrilmiş TOC başlığını yeniden kullan)
-        if not state.translated_chapter_title and state.chapter_title:
-            toc_mgr = None
-            reused_toc_title = ""
-            if rel_key_str and state.arc_number > 0:
-                try:
-                    if self.services is not None:
-                        toc_mgr = self.services.get_toc_manager()
-                    else:
-                        from .config import get_platform_paths as _get_platform_paths
-                        from .toc_manager import TOCManager
-                        toc_mgr = TOCManager(_get_platform_paths()[1], log=self.logger)
-                    reused_toc_title = toc_mgr.get_smart_translated_title(
-                        state.source_type, state.arc_number, rel_key_str
-                    )
-                except Exception:
-                    reused_toc_title = ""
-            if reused_toc_title and _valid_title(state.chapter_title, reused_toc_title, state.source_type):
-                state.translated_chapter_title = reused_toc_title
-                state.title_status = 'completed'
-                self._invalidate_outputs(state)
-                self.checkpoint.save(state)
-            else:
-                try:
-                    self._check_cancelled()
-                    title_res = await self.translator.translate_title(
-                        state.chapter_title,
-                        source_type=state.source_type,
-                        cancel_event=self.cancel_event,
-                        chapter_key=rel_key_str,
-                    )
-                    if not _valid_title(state.chapter_title, title_res, state.source_type):
-                        raise TranslationError('TITLE_TRANSLATION_FAILED', 'Bölüm başlığı geçerli çevrilmedi')
-                    state.translated_chapter_title = title_res
-                    state.title_status = 'completed'
-                    self._invalidate_outputs(state)
-                    self.checkpoint.save(state)
-                    if toc_mgr is not None and rel_key_str and state.arc_number > 0:
-                        try:
-                            toc_mgr.set_translated_title(
-                                state.source_type,
-                                state.arc_number,
-                                rel_key_str,
-                                title_res,
-                                original_title=state.chapter_title,
-                                title_model=str(getattr(self.translator, "last_title_model", "") or ""),
-                            )
-                        except Exception as sync_exc:
-                            self.logger.debug("TOC başlığı geri yazılamadı: %s", sync_exc)
-                except (CheckpointError, APIBudgetError):
-                    raise
-                except (TranslationCancelledError, AllKeysExhaustedError):
-                    state.status = 'interrupted'
-                    self.checkpoint.save(state)
-                    raise
-                except Exception as e:
-                    state.title_status = 'failed'
-                    self._mark_failed(state, f'Bölüm başlığı çevrilemedi: {e}')
+        await self._try_translate_chapter_title(state, rel_key_str, max_cooldown_wait=initial_title_wait)
 
         # 5. Paragraf Çevirileri (Yalnızca Çevrilmemiş/Eksik Satırları Seçen Akıllı Mod)
         _sanitize_untranslated_in_state(state)
@@ -1082,8 +1114,24 @@ class TranslationPipeline:
         state.current_index = _compute_contiguous_index(state)
         state.text_status = 'completed' if state.current_index == total else 'pending'
         self.checkpoint.save(state)
+
+        # Paragraflar çevrilirken zeki modellerin beklemesi bitmiş olabilir;
+        # başlangıçta başarısız olan başlık çevirisini bölüm sonunda bir kez daha dene.
+        if paragraphs_to_translate and (state.arc_title_status == 'failed' or state.title_status == 'failed'):
+            if state.arc_title_status == 'failed' and state.source_type == "syosetu" and state.arc_number > 0 and state.arc_title:
+                state.arc_title_status = 'pending'
+                await self._try_translate_arc_title(state, max_cooldown_wait=70.0)
+            if state.title_status == 'failed' and not state.translated_chapter_title and state.chapter_title:
+                state.title_status = 'pending'
+                await self._try_translate_chapter_title(state, rel_key_str, max_cooldown_wait=70.0)
+
         if state.title_status == 'failed' or state.arc_title_status == 'failed':
-            self._mark_failed(state, 'Metin korundu; başlık çevirisini yeniden denemek gerekiyor')
+            prev_cat = (
+                self._last_chapter_error[0]
+                if self._last_chapter_error and self._last_chapter_error[0] != "unknown"
+                else "quality"
+            )
+            self._mark_failed(state, 'Metin korundu; başlık çevirisini yeniden denemek gerekiyor', category=prev_cat)
             self.notify_status('Hata: Metin kaydedildi; başlık çevirisi tamamlanamadı. Yeniden başlatınca yalnız eksik adımlar denenecek.')
             return False
 

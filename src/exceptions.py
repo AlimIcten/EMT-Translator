@@ -47,8 +47,9 @@ class ServiceUnavailableError(APIError):
 
 class ModelCooldownError(APIError):
     """Tüm uygun modeller geçici cooldown durumunda."""
-    def __init__(self, retry_after: float, message: str = "Modeller geçici olarak beklemede"):
+    def __init__(self, retry_after: float, message: str = "Modeller geçici olarak beklemede", *, category: str = "overloaded"):
         self.retry_after = max(0.0, retry_after)
+        self.category = str(category or "overloaded")
         super().__init__(f"{message} ({self.retry_after:.1f}s sonra tekrar deneyin)")
 
 

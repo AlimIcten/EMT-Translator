@@ -404,7 +404,7 @@ KURALLAR:
                 {"text": f"{system_instruction}\n\n---\n\n{prompt}"}]}],
             "generationConfig": {
                 "temperature": temperature,
-                "maxOutputTokens": out_tokens,
+                "maxOutputTokens": max(out_tokens, 2048),
             },
             "safetySettings": safety,
         }
@@ -421,6 +421,7 @@ KURALLAR:
         cancel_event: Optional[Event] = None,
         chapter_key: str = "",
         is_arc_title: bool = False,
+        max_cooldown_wait: float = 45.0,
     ) -> str:
         """
         Bölüm veya Arc başlığını tek satır olarak çevirir.
@@ -473,7 +474,7 @@ KURALLAR:
             try:
                 key_cfg = await title_mgr.get_next_async(
                     is_fallback=(attempt > 0), cancel_event=cancel_event,
-                    exclude_models=failed_models, max_total_wait=45.0,
+                    exclude_models=failed_models, max_total_wait=max_cooldown_wait,
                 )
             except AllKeysExhaustedError:
                 if title_mgr is not self.api_manager and title_mgr.shared_quota_suspected:
@@ -481,8 +482,10 @@ KURALLAR:
                 raise
             except ModelCooldownError as exc:
                 last_error = exc
+                wait_kind = "hız sınırı beklemesinde" if getattr(exc, "category", "") == "rpm_limit" else "yoğunluk beklemesinde"
                 self.logger.warning(
-                    "Başlık çevirisi için tüm zeki modeller yoğunluk beklemesinde (%.0fs); deneme sonlandırılıyor.",
+                    "Başlık çevirisi için tüm zeki modeller %s (%.0fs); deneme sonlandırılıyor.",
+                    wait_kind,
                     exc.retry_after,
                 )
                 break
@@ -563,7 +566,15 @@ KURALLAR:
 
         if title_mgr is not self.api_manager and title_mgr.shared_quota_suspected:
             self.api_manager.shared_quota_suspected = True
-        detail = f": {last_error}" if last_error is not None else ""
+        if isinstance(last_error, ModelCooldownError):
+            wait_kind = (
+                "hız sınırı beklemesinde"
+                if getattr(last_error, "category", "") == "rpm_limit"
+                else "yoğunluk beklemesinde"
+            )
+            detail = f": Tüm zeki modeller {wait_kind} (~{max(1, int(round(last_error.retry_after)))}s)"
+        else:
+            detail = f": {last_error}" if last_error is not None else ""
         raise TranslationError('TITLE_TRANSLATION_FAILED', f'Başlık çevirisi tüm denemelerde başarısız oldu{detail}')
 
     async def _translate_chunk(
@@ -910,7 +921,9 @@ KURALLAR:
         }
         try:
             smart_mgr, smart_client = self._smart_pair_and_client()
-            key_cfg = await smart_mgr.get_next_async(is_fallback=False, cancel_event=cancel_event)
+            key_cfg = await smart_mgr.get_next_async(
+                is_fallback=False, cancel_event=cancel_event, max_total_wait=15.0
+            )
             resp = await smart_client.generate(
                 key_cfg, payload, cancel_event=cancel_event, timeout=30.0,
                 fallback_payload=fallback_payload,
@@ -1115,7 +1128,9 @@ KURALLAR:
 
         try:
             smart_mgr, smart_client = self._smart_pair_and_client()
-            key_cfg = await smart_mgr.get_next_async(is_fallback=False, cancel_event=cancel_event)
+            key_cfg = await smart_mgr.get_next_async(
+                is_fallback=False, cancel_event=cancel_event, max_total_wait=15.0
+            )
             resp = await smart_client.generate(
                 key_cfg, payload, cancel_event=cancel_event, timeout=40.0,
                 fallback_payload=fallback_payload,
