@@ -67,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -782,20 +783,17 @@ private fun EMTAppShell(
         }
     }
 
-    val translateArtVisibility by remember {
+    val showTranslateArt by remember {
         derivedStateOf {
-            if (overlay != OverlayRoute.None) {
-                0f
-            } else {
-                val pos = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                (1f - pos.coerceIn(0f, 1f)).coerceIn(0f, 1f)
-            }
+            overlay == OverlayRoute.None &&
+                (pagerState.currentPage + pagerState.currentPageOffsetFraction) < 1.02f
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(c.bg)) {
-        // Anchored directly to the immutable full-screen root Box behind Scaffold so IME never shifts it
-        if (translateArtVisibility > 0.001f) {
+    Box(modifier = Modifier.fillMaxSize().background(c.bg).clipToBounds()) {
+        // Anchored in the immutable full-screen root Box behind Scaffold so IME never shifts it,
+        // and translated 1:1 horizontally with page 0 (Translate) so it slides glued to the tab.
+        if (showTranslateArt) {
             TranslateBackgroundArt(
                 themeId = vm.themeId,
                 modifier = Modifier
@@ -804,7 +802,10 @@ private fun EMTAppShell(
                     .navigationBarsPadding()
                     .padding(bottom = 70.dp)
                     .height(380.dp)
-                    .graphicsLayer { alpha = translateArtVisibility },
+                    .graphicsLayer {
+                        val pos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                        translationX = -pos * size.width
+                    },
             )
         }
 
