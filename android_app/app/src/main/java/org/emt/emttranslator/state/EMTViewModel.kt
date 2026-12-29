@@ -143,6 +143,7 @@ class EMTViewModel(
     var galleryRefreshing by mutableStateOf(false)
         private set
     var taggingSpeakers by mutableStateOf(false)
+    var paragraphBusyIndex by mutableStateOf<Int?>(null)
         private set
     var discoveringModels by mutableStateOf(false)
         private set
@@ -871,6 +872,7 @@ class EMTViewModel(
                     ReaderBlock(
                         kind = b.optString("kind", "text"),
                         text = b.optString("text", ""),
+                        originalText = b.optString("original_text", ""),
                         paragraphIndex = b.optInt("paragraph_index", i),
                         speaker = b.optString("speaker", ""),
                         speakerConfidence = b.optDouble("speaker_confidence", 0.0).toFloat(),
@@ -893,6 +895,7 @@ class EMTViewModel(
                 epubPath = res.optString("epub_path", ""),
                 speakerCount = res.optInt("speaker_count", 0),
                 showSpeakers = res.optBoolean("show_speakers", true),
+                showOriginal = res.optBoolean("show_original", false),
                 blocks = blocks,
                 isLoading = false,
             )
@@ -904,6 +907,102 @@ class EMTViewModel(
         reader = reader.copy(showSpeakers = next)
         viewModelScope.launch {
             bridge.saveSetting("ui_reader_show_speakers", next.toString())
+        }
+    }
+
+    fun toggleReaderShowOriginal() {
+        val next = !reader.showOriginal
+        reader = reader.copy(showOriginal = next)
+        viewModelScope.launch {
+            bridge.saveSetting("ui_reader_show_original", next.toString())
+        }
+    }
+
+    fun updateParagraphTranslation(
+        chapterId: String,
+        paragraphIndex: Int,
+        newText: String,
+        onDone: (Boolean) -> Unit = {},
+    ) {
+        if (paragraphBusyIndex != null) return
+        val cleaned = newText.trim()
+        if (cleaned.isEmpty()) {
+            emitToast("Paragraf metni boş olamaz.")
+            onDone(false)
+            return
+        }
+        paragraphBusyIndex = paragraphIndex
+        viewModelScope.launch {
+            val res = bridge.updateParagraphTranslation(chapterId, paragraphIndex, cleaned)
+            paragraphBusyIndex = null
+            if (res.optBoolean("ok", false)) {
+                val saved = res.optString("text", cleaned)
+                if (reader.chapterId == chapterId) {
+                    reader = reader.copy(
+                        blocks = reader.blocks.map { blk ->
+                            if (blk.paragraphIndex == paragraphIndex) blk.copy(text = saved) else blk
+                        },
+                        epubPath = "",
+                    )
+                }
+                emitToast("Paragraf kaydedildi")
+                onDone(true)
+            } else {
+                emitToast(res.optString("error", "Paragraf kaydedilemedi"))
+                onDone(false)
+            }
+        }
+    }
+
+    fun retranslateParagraph(
+        chapterId: String,
+        paragraphIndex: Int,
+        onDone: (String?) -> Unit = {},
+    ) {
+        if (paragraphBusyIndex != null) return
+        if (progress.isRunning) {
+            emitToast("Aktif çeviri sürerken paragraf yeniden çevrilemez.")
+            onDone(null)
+            return
+        }
+        paragraphBusyIndex = paragraphIndex
+        viewModelScope.launch {
+            val res = bridge.retranslateParagraph(chapterId, paragraphIndex)
+            paragraphBusyIndex = null
+            if (res.optBoolean("ok", false)) {
+                val newText = res.optString("text", "")
+                val model = res.optString("model_used", "")
+                if (newText.isNotBlank() && reader.chapterId == chapterId) {
+                    reader = reader.copy(
+                        blocks = reader.blocks.map { blk ->
+                            if (blk.paragraphIndex == paragraphIndex) blk.copy(text = newText) else blk
+                        },
+                        epubPath = "",
+                    )
+                }
+                emitToast(if (model.isNotBlank()) "Paragraf yenilendi · $model" else "Paragraf yenilendi")
+                onDone(newText.takeIf { it.isNotBlank() })
+            } else {
+                emitToast(res.optString("error", "Paragraf yeniden çevrilemedi"))
+                onDone(null)
+            }
+        }
+    }
+
+    fun exportBilingualEpub(chapterId: String, onReady: (String) -> Unit = {}) {
+        if (exportingEpub || chapterId.isBlank()) return
+        exportingEpub = true
+        emitToast("Çift dilli EPUB oluşturuluyor…")
+        viewModelScope.launch {
+            val res = bridge.exportBilingualEpub(chapterId)
+            exportingEpub = false
+            if (res.optBoolean("ok", false)) {
+                val path = res.optString("epub_path", "")
+                emitToast("Çift dilli EPUB hazır")
+                if (path.isNotBlank()) onReady(path)
+            } else {
+                emitToast(res.optString("error", "Çift dilli EPUB oluşturulamadı"))
+            }
         }
     }
 
@@ -1649,6 +1748,34 @@ class EMTViewModel(
         settings = settings.copy(includeSpeakersInEpub = enabled)
         viewModelScope.launch {
             bridge.saveSetting("include_speakers_in_epub", enabled.toString())
+        }
+    }
+
+    fun setIncludeBilingualEpub(enabled: Boolean) {
+        settings = settings.copy(includeBilingualEpub = enabled)
+        viewModelScope.launch {
+            bridge.saveSetting("include_bilingual_epub", enabled.toString())
+        }
+    }
+
+    fun setAdvancedQualityMode(enabled: Boolean) {
+        settings = settings.copy(advancedQualityMode = enabled)
+        viewModelScope.launch {
+            bridge.saveSetting("advanced_quality_mode", enabled.toString())
+        }
+    }
+
+    fun setLayerCPreSpeaker(enabled: Boolean) {
+        settings = settings.copy(layerCPreSpeaker = enabled)
+        viewModelScope.launch {
+            bridge.saveSetting("layer_c_pre_speaker", enabled.toString())
+        }
+    }
+
+    fun setLayerCSelectivePolish(enabled: Boolean) {
+        settings = settings.copy(layerCSelectivePolish = enabled)
+        viewModelScope.launch {
+            bridge.saveSetting("layer_c_selective_polish", enabled.toString())
         }
     }
 

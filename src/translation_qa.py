@@ -1,7 +1,7 @@
 """Zero-quota rule-based post-translation quality checks and faithful proofread guard."""
 
 import re
-from typing import Optional
+from typing import Iterable, Optional, Tuple
 
 _CJK_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
 _ASCII_WORD_RE = re.compile(r"\b[A-Za-z]{2,}\b")
@@ -169,7 +169,155 @@ def is_severely_truncated(orig_text: str, trans_text: str, source_type: str) -> 
     return False
 
 
-def find_translation_issue(orig_text: str, trans_text: str, source_type: str) -> Optional[str]:
+_WCT_SPEAKER_BRACKET_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 .'\-]{0,35}):\s*\[.+\]$", re.DOTALL)
+_REPEATED_PHRASE_RE = re.compile(r"(.{15,60}?)(?:\s*\1){2,}", re.IGNORECASE | re.DOTALL)
+_POLISH_LABEL_PREFIX_RE = re.compile(
+    r"^\s*(?:TASLAK|KAYNAK|DÜZELTME|SONUÇ|ÇEVİRİ|REVİZYON)\s*:\s*",
+    re.IGNORECASE,
+)
+_SPEAKER_HINT_PREFIX_RE = re.compile(r"^\s*\(Konuşan:\s*[^)]{1,60}\)\s*", re.IGNORECASE)
+_TR_SOFTENING_MAP = (("ç", "c"), ("k", "ğ"), ("p", "b"), ("t", "d"))
+
+
+def _tr_lower_qa(text: str) -> str:
+    return text.replace("İ", "i").replace("I", "ı").lower()
+
+
+def is_excessively_expanded_or_repetitive(orig_text: str, trans_text: str, source_type: str) -> bool:
+    """Detect hallucinated expansion or LLM repetition loops in a translated paragraph."""
+    o_clean = (orig_text or "").strip()
+    t_clean = (trans_text or "").strip()
+    if not o_clean or not t_clean:
+        return False
+    # Repetition loop: a 15+ char chunk repeated 3+ times consecutively (unless source also repeats).
+    if _REPEATED_PHRASE_RE.search(t_clean) and not _REPEATED_PHRASE_RE.search(o_clean):
+        return True
+    # Non-contiguous repetition of the same 20+ char sentence segment 4+ times.
+    if len(t_clean) >= 100:
+        clauses = [c.strip().lower() for c in re.split(r"[.!?\n]+", t_clean) if len(c.strip()) >= 20]
+        if clauses:
+            seen: dict[str, int] = {}
+            for cl in clauses:
+                seen[cl] = seen.get(cl, 0) + 1
+                if seen[cl] >= 4 and o_clean.lower().count(cl) < 4:
+                    return True
+    # Length upper bound guard.
+    if source_type == "wct":
+        if len(o_clean) >= 40 and len(t_clean) > max(450, int(len(o_clean) * 3.8)):
+            return True
+    else:
+        if len(o_clean) >= 25 and len(t_clean) > max(500, int(len(o_clean) * 6.0)):
+            return True
+    return False
+
+
+def has_broken_wct_dialogue_format(orig_text: str, trans_text: str, source_type: str) -> bool:
+    """Detect when a WCT 'Speaker: [...]' line loses both colon and quote/bracket delimiters."""
+    if source_type != "wct":
+        return False
+    o_clean = (orig_text or "").strip()
+    t_clean = (trans_text or "").strip()
+    if not _WCT_SPEAKER_BRACKET_RE.match(o_clean):
+        return False
+    has_colon = ":" in t_clean
+    has_delim = any(ch in t_clean for ch in ('[', ']', '"', '“', '”'))
+    return not (has_colon and has_delim)
+
+
+def _turkish_stem_present(target_tr: str, translated_lower: str) -> bool:
+    """Check whether a Turkish glossary target (with consonant softening tolerance) appears."""
+    t_low = _tr_lower_qa(target_tr.strip())
+    if not t_low:
+        return True
+    if t_low in translated_lower:
+        return True
+    # Check Turkish consonant softening on the final character (e.g. Kılıç -> Kılıc)
+    last = t_low[-1]
+    for hard, soft in _TR_SOFTENING_MAP:
+        if last == hard:
+            if (t_low[:-1] + soft) in translated_lower:
+                return True
+    # For multi-word proper nouns, require the longest distinctive token (e.g. Vollachia) to remain.
+    words = [w for w in re.findall(r"[a-zçğıöşü0-9]+", t_low) if len(w) >= 4]
+    if len(words) >= 2:
+        # Strip trailing possessive/case tolerance by matching root (len-1) for last word if long enough.
+        hits = 0
+        for w in words:
+            stem = w[:-1] if len(w) >= 6 else w
+            if stem in translated_lower:
+                hits += 1
+        return hits >= max(1, len(words) - 1)
+    # Single-word proper name with apostrophe or inflection: prefix stem match if >= 5 chars.
+    if len(t_low) >= 5 and t_low[:-1] in translated_lower:
+        return True
+    return False
+
+
+def has_glossary_mismatch(
+    orig_text: str,
+    trans_text: str,
+    expected_terms: Optional[Iterable[Tuple[str, str]]],
+) -> bool:
+    """Return True if a safe proper-noun glossary term appearing in ``orig_text`` vanishes in ``trans_text``."""
+    if not expected_terms or not orig_text or not trans_text:
+        return False
+    orig_lower = orig_text.lower()
+    tr_lower = _tr_lower_qa(trans_text)
+    for src, target in expected_terms:
+        s_clean = str(src or "").strip()
+        t_clean = str(target or "").strip()
+        if not s_clean or len(t_clean) < 3:
+            continue
+        if s_clean in orig_text or s_clean.lower() in orig_lower:
+            if not _turkish_stem_present(t_clean, tr_lower):
+                return True
+    return False
+
+
+def strip_prompt_artifacts(text: str) -> str:
+    """Strip leaked prompt scaffolding labels such as 'TASLAK:' or '(Konuşan: X)'."""
+    if not text:
+        return text
+    out = _SPEAKER_HINT_PREFIX_RE.sub("", text)
+    out = _POLISH_LABEL_PREFIX_RE.sub("", out)
+    return out.strip()
+
+
+def verify_polished_line(
+    orig_text: str,
+    draft_text: str,
+    revised_text: str,
+    source_type: str,
+) -> Tuple[str, bool]:
+    """Validate a Layer-C faithful polish output; return ``(chosen_text, accepted_polish)``."""
+    draft = (draft_text or "").strip()
+    if not revised_text or not revised_text.strip():
+        return draft, False
+    cleaned = normalize_turkish_punctuation(strip_prompt_artifacts(revised_text))
+    if not cleaned:
+        return draft, False
+    # Reject reversion to original English text on WCT chapters.
+    o_clean = (orig_text or "").strip()
+    if source_type == "wct" and len(o_clean) > 20 and cleaned.lower() == o_clean.lower():
+        return draft, False
+    # Reject any QA issue (CJK leak, EN leak, truncation, expansion/loop, broken WCT format).
+    if find_translation_issue(orig_text, cleaned, source_type) is not None:
+        return draft, False
+    # Faithfulness length drift guard: reject >45% shrink or growth vs. the verified draft.
+    if len(draft) >= 40:
+        ratio = len(cleaned) / max(1, len(draft))
+        if ratio < 0.55 or ratio > 1.45:
+            return draft, False
+    return cleaned, True
+
+
+def find_translation_issue(
+    orig_text: str,
+    trans_text: str,
+    source_type: str,
+    *,
+    expected_terms: Optional[Iterable[Tuple[str, str]]] = None,
+) -> Optional[str]:
     """Return an issue code if a translated paragraph fails zero-quota QA, else None."""
     t_clean = (trans_text or "").strip()
     if not t_clean:
@@ -180,4 +328,10 @@ def find_translation_issue(orig_text: str, trans_text: str, source_type: str) ->
         return "partial_english_leak"
     if is_severely_truncated(orig_text, t_clean, source_type):
         return "truncated_or_summarized"
+    if is_excessively_expanded_or_repetitive(orig_text, t_clean, source_type):
+        return "excessive_expansion_or_repetition"
+    if has_broken_wct_dialogue_format(orig_text, t_clean, source_type):
+        return "wct_dialogue_format_broken"
+    if expected_terms and has_glossary_mismatch(orig_text, t_clean, expected_terms):
+        return "glossary_mismatch"
     return None

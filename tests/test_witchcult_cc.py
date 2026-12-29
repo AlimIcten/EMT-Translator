@@ -143,7 +143,7 @@ class WitchcultCCIntegrationTests(unittest.TestCase):
             ch.paragraphs,
             [
                 "1",
-                "Subaru looked around the room and whispered quietly to Emilia.",
+                "Subaru looked around the room and whispered *quietly* to Emilia.",
                 "* * *",
                 "“Let us move forward,” she replied.",
             ],

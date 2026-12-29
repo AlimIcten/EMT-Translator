@@ -605,6 +605,58 @@ class TranslationPipeline:
             except Exception:
                 self.logger.exception("Progress callback başarısız oldu")
 
+    def _load_previous_chapter_memory(self, state: TranslationState, max_prev: int = 2) -> str:
+        """Collect concise rolling summaries from up to ``max_prev`` immediately preceding completed chapters."""
+        if state.arc_number <= 0 or not state.chapter_key:
+            return ""
+        try:
+            curr_sort = chapter_sort_key(state.chapter_key)
+            candidates = [
+                s for s in self.checkpoint.list_summaries()
+                if s.arc_number == state.arc_number
+                and s.source_type == state.source_type
+                and s.is_complete
+                and s.chapter_id != state.chapter_id
+                and s.chapter_key
+                and chapter_sort_key(s.chapter_key) < curr_sort
+            ]
+            candidates.sort(key=lambda s: chapter_sort_key(s.chapter_key))
+            chosen = candidates[-max_prev:]
+            parts: List[str] = []
+            for summ in chosen:
+                prev_state = self.checkpoint.load(summ.chapter_id)
+                if prev_state is None:
+                    continue
+                ch_sum = str(getattr(prev_state, "chapter_summary", "") or "").strip()
+                ch_rels = [str(r).strip() for r in (getattr(prev_state, "chapter_relations", None) or []) if str(r).strip()]
+                if ch_sum:
+                    block = f"Bölüm {summ.chapter_key}: {ch_sum}"
+                    if ch_rels:
+                        block += " (" + "; ".join(ch_rels[:3]) + ")"
+                    parts.append(block)
+            return "\n".join(parts)[:650]
+        except Exception as exc:
+            self.logger.debug("Önceki bölüm özeti yüklenemedi: %s", exc)
+            return ""
+
+    @staticmethod
+    def _build_resume_initial_context(state: TranslationState, first_missing_idx: int, max_lines: int = 4) -> List[str]:
+        """Collect up to ``max_lines`` translated lines immediately preceding ``first_missing_idx`` in the same scene."""
+        if first_missing_idx <= 0:
+            return []
+        collected: List[str] = []
+        for idx in range(first_missing_idx - 1, -1, -1):
+            orig = state.original_paragraphs[idx].strip() if idx < len(state.original_paragraphs) else ""
+            if orig and is_separator_paragraph(orig):
+                break
+            tr = state.translated_paragraphs[idx].strip() if idx < len(state.translated_paragraphs) else ""
+            if tr and tr != "[MERGED]" and not is_separator_paragraph(tr):
+                collected.append(tr)
+                if len(collected) >= max_lines:
+                    break
+        collected.reverse()
+        return collected
+
     def _ensure_translator(self):
         if self.translator is None:
             self.translator = (self.services.create_translator(self.config) if self.services is not None
@@ -1060,6 +1112,14 @@ class TranslationPipeline:
                     if self.services is not None
                     else {}
                 )
+                if not _tr_prefs and self.services is None:
+                    try:
+                        from .config import load_user_settings
+                        _tr_prefs = load_user_settings() or {}
+                    except Exception:
+                        _tr_prefs = {}
+                if not isinstance(_tr_prefs, dict):
+                    _tr_prefs = {}
                 _chunk_sz = _tr_prefs.get("translation_chunk_size")
                 _batch_ch = _tr_prefs.get("translation_batch_chars")
                 _think_lv = _tr_prefs.get("translation_thinking_level")
@@ -1069,12 +1129,93 @@ class TranslationPipeline:
                     self.translator.default_chunk_size = int(_chunk_sz)
                 if _batch_ch and hasattr(self.translator, "default_batch_chars"):
                     self.translator.default_batch_chars = int(_batch_ch)
+
+                # Katman C (tamamen opsiyonel, varsayılan KAPALI)
+                advanced_quality = bool(_tr_prefs.get("advanced_quality_mode", False))
+                layer_c_pre_speaker = advanced_quality and bool(_tr_prefs.get("layer_c_pre_speaker", True))
+                layer_c_polish = advanced_quality and bool(_tr_prefs.get("layer_c_selective_polish", True))
+                pre_speaker_ran = False
+                speaker_hints: Dict[int, str] = {}
+
+                if layer_c_pre_speaker:
+                    try:
+                        from .config import get_platform_paths as _get_platform_paths
+                        from .speaker_tagger import tag_source_speakers
+                        root_dir = self.services.paths[1] if self.services is not None else _get_platform_paths()[1]
+                        post_fn = self.services.post_json if self.services is not None else None
+                        limiter = self.services.rate_limiter if self.services is not None else self.translator.rate_limiter
+                        self.notify_status("Konuşmacı kılavuzu hazırlanıyor...")
+                        self.bg_manager.update_progress_notification(
+                            title=notif_head,
+                            body="Konuşmacı kılavuzu hazırlanıyor...",
+                            indeterminate=True,
+                        )
+                        sp_res = await tag_source_speakers(
+                            state,
+                            config=self.config,
+                            checkpoint_manager=self.checkpoint,
+                            rate_limiter=limiter,
+                            data_dir=root_dir,
+                            post=post_fn,
+                            cancel_event=self.cancel_event,
+                            log=self.logger,
+                            window_size=int(_tr_prefs.get("speaker_window_size") or 80),
+                            thinking_level=str(
+                                _tr_prefs.get("speaker_thinking_level")
+                                or _tr_prefs.get("translation_thinking_level")
+                                or "low"
+                            ),
+                        )
+                        if int(sp_res.get("tagged_count", 0) or 0) > 0:
+                            pre_speaker_ran = True
+                            self.notify_status(
+                                f"[Üst Kalite] {sp_res.get('tagged_count', 0)} diyalog için konuşmacı kılavuzu hazır."
+                            )
+                    except (TranslationCancelledError, APIBudgetError):
+                        raise
+                    except Exception as sp_exc:
+                        self.logger.warning("Çeviri öncesi konuşmacı kılavuzu atlandı: %s", sp_exc)
+
+                if layer_c_pre_speaker and isinstance(state.paragraph_speakers, dict):
+                    for rel_i, abs_idx in enumerate(missing_indices):
+                        entry = state.paragraph_speakers.get(str(abs_idx))
+                        if isinstance(entry, dict) and str(entry.get("status") or "") != "rejected":
+                            sp_name = str(entry.get("speaker") or "").strip()
+                            if sp_name and sp_name != "???":
+                                speaker_hints[rel_i] = sp_name
+
+                initial_ctx = self._build_resume_initial_context(state, missing_indices[0], max_lines=4)
+                prev_chapter_summary = self._load_previous_chapter_memory(state, max_prev=2)
+
+                import inspect as _inspect
+                _extra_tb_kwargs: Dict[str, Any] = {}
+                _cand_tb_kwargs = (
+                    ("initial_context", initial_ctx or None),
+                    ("previous_chapter_summary", prev_chapter_summary),
+                    ("speaker_hints", speaker_hints or None),
+                    ("polish_mode", layer_c_polish),
+                )
+                try:
+                    _tb_sig = _inspect.signature(self.translator.translate_batch)
+                    _tb_var_kw = any(
+                        p.kind == _inspect.Parameter.VAR_KEYWORD
+                        for p in _tb_sig.parameters.values()
+                    )
+                    for _k, _v in _cand_tb_kwargs:
+                        if _v and (_tb_var_kw or _k in _tb_sig.parameters):
+                            _extra_tb_kwargs[_k] = _v
+                except (TypeError, ValueError):
+                    for _k, _v in _cand_tb_kwargs:
+                        if _v:
+                            _extra_tb_kwargs[_k] = _v
+
                 await self.translator.translate_batch(
                     paragraphs_to_translate,
                     on_progress=on_progress,
                     source_type=state.source_type,
                     on_chunk_done=on_chunk_done,
                     cancel_event=self.cancel_event,
+                    **_extra_tb_kwargs,
                 )
             except (CheckpointError, APIBudgetError):
                 raise
@@ -1135,7 +1276,8 @@ class TranslationPipeline:
             self.notify_status('Hata: Metin kaydedildi; başlık çevirisi tamamlanamadı. Yeniden başlatınca yalnız eksik adımlar denenecek.')
             return False
 
-        # 5.5 Kendi Kendine Öğrenen Sözlük (Bölüm Sonu Yeni Terim Çıkarımı)
+        # 5.5 Kendi Kendine Öğrenen Sözlük & Bölüm Özeti (Bölüm Sonu)
+        summary_saved = False
         try:
             if paragraphs_to_translate or not text_was_completed:
                 await self.translator.extract_new_glossary_terms(
@@ -1144,6 +1286,13 @@ class TranslationPipeline:
                     source_type=state.source_type,
                     cancel_event=self.cancel_event,
                 )
+                extracted_sum = str(getattr(self.translator, "last_chapter_summary", "") or "").strip()
+                extracted_rels = list(getattr(self.translator, "last_chapter_relations", None) or [])
+                if extracted_sum:
+                    state.chapter_summary = extracted_sum[:420]
+                    state.chapter_relations = extracted_rels[:4]
+                    self.checkpoint.save(state)
+                    summary_saved = True
         except TranslationCancelledError:
             state.status = "interrupted"
             self.checkpoint.save(state)
@@ -1154,14 +1303,48 @@ class TranslationPipeline:
             self.logger.debug(f"Oto-sözlük adımı atlandı: {e}")
         self._check_cancelled()
 
-        # 5.6 İsteğe bağlı otomatik konuşmacı tespiti (daima zeki model kullanır)
+        # 5.5b Oto-sözlük adayı yoksa hafif bölüm özeti çıkar (kayan bölüm hafızası)
+        try:
+            if (
+                not summary_saved
+                and not state.chapter_summary
+                and (paragraphs_to_translate or not text_was_completed)
+                and hasattr(self.translator, "summarize_chapter_memory")
+            ):
+                ch_sum, ch_rels = await self.translator.summarize_chapter_memory(
+                    original_paragraphs=state.original_paragraphs,
+                    translated_paragraphs=state.translated_paragraphs,
+                    source_type=state.source_type,
+                    cancel_event=self.cancel_event,
+                )
+                if ch_sum:
+                    state.chapter_summary = ch_sum[:420]
+                    state.chapter_relations = ch_rels[:4]
+                    self.checkpoint.save(state)
+        except TranslationCancelledError:
+            state.status = "interrupted"
+            self.checkpoint.save(state)
+            raise
+        except APIBudgetError:
+            raise
+        except Exception as e:
+            self.logger.debug(f"Bölüm özeti adımı atlandı: {e}")
+        self._check_cancelled()
+
+        # 5.6 İsteğe bağlı otomatik konuşmacı tespiti (ön kılavuz zaten çalıştıysa tekrar harcama)
         try:
             if self.services is not None:
                 user_prefs = self.services.load_user_settings() or {}
             else:
                 from .config import load_user_settings
                 user_prefs = load_user_settings() or {}
-            if user_prefs.get("auto_tag_speakers", False) and (paragraphs_to_translate or not text_was_completed):
+            if not isinstance(user_prefs, dict):
+                user_prefs = {}
+            if (
+                user_prefs.get("auto_tag_speakers", False)
+                and (paragraphs_to_translate or not text_was_completed)
+                and not (paragraphs_to_translate and locals().get("pre_speaker_ran", False))
+            ):
                 from .config import get_platform_paths as _get_platform_paths
                 from .speaker_tagger import tag_chapter_speakers
                 root_dir = self.services.paths[1] if self.services is not None else _get_platform_paths()[1]

@@ -1032,9 +1032,11 @@ class EMTBridge:
             read_store = self.session.get_read_status_store()
             settings = self.session.load_user_settings() or {}
             show_speakers = bool(settings.get("ui_reader_show_speakers", True))
+            show_original = bool(settings.get("ui_reader_show_original", False))
             is_read = bool(read_store.is_read(state.chapter_id))
             pos = read_store.get_position(state.chapter_id) or {}
             speakers_map = state.paragraph_speakers if isinstance(state.paragraph_speakers, dict) else {}
+            orig_list = list(state.original_paragraphs or [])
             speaker_count = 0
             blocks = []
             for p_idx, p in enumerate(state.translated_paragraphs or []):
@@ -1042,6 +1044,7 @@ class EMTBridge:
                 if not clean or clean == "[MERGED]":
                     continue
                 kind = "sep" if is_separator_paragraph(clean) else "text"
+                orig_text = str(orig_list[p_idx] or "").strip() if (kind == "text" and p_idx < len(orig_list)) else ""
                 sp_entry = speakers_map.get(str(p_idx)) if kind == "text" else None
                 sp_name = ""
                 sp_conf = 0.0
@@ -1057,6 +1060,7 @@ class EMTBridge:
                 blocks.append({
                     "kind": kind,
                     "text": "*   *   *" if kind == "sep" else clean,
+                    "original_text": orig_text,
                     "paragraph_index": p_idx,
                     "speaker": sp_name,
                     "speaker_confidence": round(sp_conf, 2),
@@ -1098,6 +1102,7 @@ class EMTBridge:
                 epub_path=str(epub_file) if epub_file.is_file() else "",
                 speaker_count=speaker_count,
                 show_speakers=show_speakers,
+                show_original=show_original,
                 blocks=blocks,
             )
         except Exception as exc:
@@ -1218,6 +1223,123 @@ class EMTBridge:
             )
         except Exception as exc:
             return _json_err(str(exc))
+
+    def update_paragraph_translation(
+        self,
+        chapter_id: str,
+        paragraph_index: int,
+        new_text: str,
+    ) -> str:
+        with self._lock:
+            if self._is_running:
+                return _json_err("Aktif çeviri sürerken paragraf düzenlenemez.", code="busy")
+        try:
+            cp_mgr = self.session.checkpoint_manager()
+            state = cp_mgr.load(chapter_id)
+            if state is None:
+                return _json_err("Bölüm kaydı bulunamadı.", code="not_found")
+            idx = int(paragraph_index)
+            if idx < 0 or idx >= len(state.translated_paragraphs or []):
+                return _json_err("Geçersiz paragraf indeksi.", code="invalid_index")
+            cleaned = str(new_text or "").strip()
+            if not cleaned:
+                return _json_err("Paragraf metni boş olamaz.", code="invalid")
+            if len(cleaned) > 10000:
+                return _json_err("Paragraf metni çok uzun.", code="invalid")
+            state.translated_paragraphs[idx] = cleaned
+            state.epub_status = "pending"
+            state.export_status = "pending"
+            cp_mgr.save(state)
+            return _json_ok(
+                chapter_id=state.chapter_id,
+                paragraph_index=idx,
+                text=cleaned,
+            )
+        except Exception as exc:
+            return _json_err(_friendly_error(exc, "Paragraf kaydedilemedi."))
+
+    def retranslate_paragraph(self, chapter_id: str, paragraph_index: int) -> str:
+        with self._lock:
+            if self._is_running:
+                return _json_err("Aktif çeviri sürerken paragraf yeniden çevrilemez.", code="busy")
+        try:
+            cp_mgr = self.session.checkpoint_manager()
+            state = cp_mgr.load(chapter_id)
+            if state is None:
+                return _json_err("Bölüm kaydı bulunamadı.", code="not_found")
+            idx = int(paragraph_index)
+            originals = list(state.original_paragraphs or [])
+            translated = list(state.translated_paragraphs or [])
+            if idx < 0 or idx >= len(originals) or idx >= len(translated):
+                return _json_err("Geçersiz paragraf indeksi.", code="invalid_index")
+            orig_text = str(originals[idx] or "").strip()
+            if not orig_text or is_separator_paragraph(orig_text):
+                return _json_err("Bu satır yeniden çevrilemez.", code="invalid")
+
+            before_ctx = [
+                str(translated[i]).strip()
+                for i in range(max(0, idx - 2), idx)
+                if str(translated[i] or "").strip() and not is_separator_paragraph(str(translated[i]))
+            ]
+            after_ctx = [
+                str(translated[i]).strip()
+                for i in range(idx + 1, min(len(translated), idx + 3))
+                if str(translated[i] or "").strip() and not is_separator_paragraph(str(translated[i]))
+            ]
+            sp_entry = (state.paragraph_speakers or {}).get(str(idx)) if isinstance(state.paragraph_speakers, dict) else None
+            sp_hint = ""
+            if isinstance(sp_entry, dict) and str(sp_entry.get("status") or "") != "rejected":
+                sp_hint = str(sp_entry.get("speaker") or "").strip()
+
+            cfg = self.session.get_config(reload=True)
+            translator = self.session.create_translator(cfg)
+            result = asyncio.run(
+                translator.retranslate_single_paragraph(
+                    orig_text,
+                    source_type=state.source_type,
+                    before_context=before_ctx,
+                    after_context=after_ctx,
+                    speaker_hint=sp_hint,
+                    cancel_event=self.session.cancel_event,
+                )
+            )
+            state.translated_paragraphs[idx] = result.translated
+            state.total_tokens = int(state.total_tokens or 0) + int(result.tokens_used or 0)
+            state.epub_status = "pending"
+            state.export_status = "pending"
+            cp_mgr.save(state)
+            return _json_ok(
+                chapter_id=state.chapter_id,
+                paragraph_index=idx,
+                text=result.translated,
+                model_used=result.model_used,
+            )
+        except Exception as exc:
+            return _json_err(_friendly_error(exc, "Paragraf yeniden çevrilemedi."))
+
+    def export_bilingual_epub(self, chapter_id: str) -> str:
+        try:
+            from .epub_builder import build_epub_from_state as _build_epub_direct
+            cp_mgr = self.session.checkpoint_manager()
+            state = cp_mgr.load(chapter_id)
+            if state is None:
+                return _json_err("Bölüm bulunamadı.", code="not_found")
+            if not state.is_complete:
+                return _json_err("Yarım kalmış bölümden çift dilli EPUB oluşturulamaz.", code="incomplete")
+            out_dir = str(self._root / "output")
+            settings = self.session.load_user_settings() or {}
+            include_speakers = bool(settings.get("include_speakers_in_epub", True))
+            path = _build_epub_direct(
+                state,
+                output_dir=out_dir,
+                relative_chapter_number=state.chapter_key or None,
+                log=self.session.logger,
+                include_speakers=include_speakers,
+                bilingual=True,
+            )
+            return _json_ok(epub_path=str(Path(path).resolve()))
+        except Exception as exc:
+            return _json_err(_friendly_error(exc, "Çift dilli EPUB oluşturulamadı."))
 
     def toggle_read(self, chapter_id: str) -> str:
         try:
@@ -1724,6 +1846,10 @@ class EMTBridge:
                 auto_update_models=bool(settings.get("auto_update_models", True)),
                 auto_tag_speakers=bool(settings.get("auto_tag_speakers", False)),
                 include_speakers_in_epub=bool(settings.get("include_speakers_in_epub", True)),
+                include_bilingual_epub=bool(settings.get("include_bilingual_epub", False)),
+                advanced_quality_mode=bool(settings.get("advanced_quality_mode", False)),
+                layer_c_pre_speaker=bool(settings.get("layer_c_pre_speaker", True)),
+                layer_c_selective_polish=bool(settings.get("layer_c_selective_polish", True)),
                 translation_thinking_level=tr_think,
                 speaker_thinking_level=spk_think,
                 translation_batch_chars=int(settings.get("translation_batch_chars") or 5000),

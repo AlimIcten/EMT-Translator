@@ -16,52 +16,52 @@ CHARACTER_VOICE_PROFILES: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
     (
         "Subaru",
         ("Subaru", "Barusu", "スバル", "菜月昴", "バルス"),
-        "Subaru: Modern, samimi ve esprili günlük Türkçe; iç monologları akıcı ve doğal.",
+        "Subaru: Modern, samimi ve esprili günlük Türkçe (benlik: ore); iç monologları akıcı ve doğal.",
     ),
     (
         "Emilia",
         ("Emilia", "エミリア", "リア"),
-        "Emilia: Nazik, yumuşak ve hafif eski moda ifadeler kullanan dürüst üslup.",
+        "Emilia: Nazik, yumuşak ve hafif eski moda ifadeler kullanan dürüst üslup (benlik: watashi).",
     ),
     (
         "Beatrice",
         ("Beatrice", "Beako", "Betty", "ベアトリス", "ベア子"),
-        "Beatrice: Kendinden emin, hafif kibirli ama şefkatli; cümle sonlarında uygun yerlerde 'sanırım / doğrusu' (kashira) tonu.",
+        "Beatrice: Kendinden emin, hafif kibirli ama şefkatli (benlik: Betty); uygun yerlerde 'sanırım / doğrusu' (kashira) tonu.",
     ),
     (
         "Roswaal",
         ("Roswaal", "ロズワール"),
-        "Roswaal: Teatral, kibar ve yer yer uzatmalı-alaycı soylu konuşma tonu.",
+        "Roswaal: Teatral, kibar ve yer yer uzatmalı-alaycı soylu konuşma tonu (benlik: watashi).",
     ),
     (
         "Rem",
         ("Rem", "レム"),
-        "Rem: Saygılı, kibar ve adanmış üslup (Subaru'ya 'Subaru-kun' hitabını koru).",
+        "Rem: Saygılı, kibar ve adanmış üslup (bazen 3. şahıs: Rem; Subaru'ya 'Subaru-kun' hitabını koru).",
     ),
     (
         "Ram",
         ("Ram", "ラム"),
-        "Ram: Keskin, iğneleyici, özgüvenli ve az sözle çok şey söyleyen ton.",
+        "Ram: Keskin, iğneleyici, özgüvenli ve az sözle çok şey söyleyen ton (benlik: Ram/watashi).",
     ),
     (
         "Garfiel",
         ("Garfiel", "ガーフィール"),
-        "Garfiel: Sert, enerjik, yer yer kaba/sokak ağzı ve atasözümsü benzetmeler.",
+        "Garfiel: Sert, enerjik, yer yer kaba/sokak ağzı ve atasözümsü benzetmeler (benlik: ore-sama).",
     ),
     (
         "Otto",
         ("Otto", "オットー"),
-        "Otto: Kibar, telaşlı ama pratik tüccar üslubu; genelde saygılı hitap.",
+        "Otto: Kibar, telaşlı ama pratik tüccar üslubu (benlik: boku); genelde saygılı hitap.",
     ),
     (
         "Vincent",
         ("Vincent", "Abel", "ヴィンセント", "アベル"),
-        "Vincent/Abel: Soğukkanlı, buyurgan, üstten bakan imparator dili; gereksiz samimiyetten kaçın.",
+        "Vincent/Abel: Soğukkanlı, buyurgan, üstten bakan imparator dili (benlik: ore/yo); gereksiz samimiyetten kaçın.",
     ),
     (
         "Priscilla",
         ("Priscilla", "プリシラ"),
-        "Priscilla: Mağrur, küçümseyici ve soylu hitap; dünyayı kendi etrafında gören edalı ton.",
+        "Priscilla: Mağrur, küçümseyici ve soylu hitap (benlik: warawa); dünyayı kendi etrafında gören edalı ton.",
     ),
     (
         "Aldebaran",
@@ -306,18 +306,89 @@ def _trigger_matches(text: str, trigger: str) -> bool:
     return bool(_compile_trigger(trigger).search(text))
 
 
-def build_character_voice_context(text: str, max_characters: int = 8) -> str:
-    """Return concise voice guidelines for the most prominent characters mentioned in the chunk."""
+CHARACTER_PAIR_RELATIONS: Tuple[Tuple[Tuple[str, str], str], ...] = (
+    (("Rem", "Subaru"), "Rem -> Subaru: 'Subaru-kun', saygılı/adanmış; Subaru -> Rem: 'Rem', samimi."),
+    (("Ram", "Subaru"), "Ram -> Subaru: 'Barusu', iğneleyici/sen; Subaru -> Ram: 'Ram', samimi."),
+    (("Beatrice", "Subaru"), "Beatrice -> Subaru: 'Subaru', senli benli/hafif üstten ama sevecen; Subaru -> Beatrice: 'Beako' veya 'Beatrice'."),
+    (("Emilia", "Subaru"), "Emilia -> Subaru: 'Subaru', nazik/samimi; Subaru -> Emilia: 'Emilia-tan' veya 'Emilia', sıcak."),
+    (("Otto", "Subaru"), "Otto -> Subaru: 'Natsuki-san', saygılı ama yakın; Subaru -> Otto: 'Otto', dostça."),
+    (("Garfiel", "Subaru"), "Garfiel -> Subaru: 'Kaptan' (Taishou), coşkulu; Subaru -> Garfiel: 'Garfiel', samimi."),
+    (("Shaula", "Subaru"), "Shaula -> Subaru: 'Usta' (Shishou/Master), aşırı samimi; Subaru -> Shaula: 'Shaula'."),
+    (("Vincent", "Subaru"), "Vincent/Abel -> Subaru: buyurgan/mesafeli; Subaru -> Vincent: hafif gergin, alaycı-saygılı."),
+    (("Priscilla", "Aldebaran"), "Priscilla -> Al: 'Al', emredici/üstten; Al -> Priscilla: 'Prenses' (Hime-san), saygılı-rahat."),
+    (("Julius", "Subaru"), "Julius -> Subaru: 'Subaru', ölçülü ve kibar; Subaru -> Julius: 'Julius', dengeli/saygılı."),
+    (("Wilhelm", "Subaru"), "Wilhelm -> Subaru: 'Subaru-dono', vakur/saygılı; Subaru -> Wilhelm: saygılı/dede tonu."),
+    (("Roswaal", "Subaru"), "Roswaal -> Subaru: 'Subaru-kun', teatral/uzatmalı; Subaru -> Roswaal: temkinli/sen."),
+    (("Petra", "Subaru"), "Petra -> Subaru: 'Subaru', içten/canlı; Subaru -> Petra: şefkatli/abla-kardeş tonu."),
+    (("Felt", "Reinhard"), "Felt -> Reinhard: kaba/asi/sen; Reinhard -> Felt: 'Felt-sama', daima kibar/siz."),
+)
+
+
+def _score_voice_profiles(text: str) -> List[Tuple[int, int, str, str]]:
     if not text or not text.strip():
-        return ""
+        return []
     compiled_profiles = _get_compiled_voice_profiles()
-    scored: List[Tuple[int, int, str]] = []
-    for order_idx, (_name, patterns, note) in enumerate(compiled_profiles):
+    scored: List[Tuple[int, int, str, str]] = []
+    for order_idx, (name, patterns, note) in enumerate(compiled_profiles):
         hits = sum(len(pat.findall(text)) for pat in patterns)
         if hits > 0:
-            scored.append((-hits, order_idx, f"- {note}"))
-    if not scored:
-        return ""
+            scored.append((-hits, order_idx, name, f"- {note}"))
     scored.sort()
-    matched = [item[2] for item in scored[:max_characters]]
-    return "KARAKTER KONUŞMA ÜSLUBU (Yalnızca bu parçadaki diyalog tonu için sadık rehber):\n" + "\n".join(matched)
+    return scored
+
+
+def extract_mentioned_character_names(text: str, max_characters: int = 8) -> List[str]:
+    """Return canonical character names mentioned in ``text`` ordered by prominence."""
+    return [item[2] for item in _score_voice_profiles(text)[:max_characters]]
+
+
+def build_character_relation_context(character_names: Iterable[str], max_pairs: int = 6) -> str:
+    """Return concise pair address rules when both characters are active in the scene."""
+    active = {str(n).strip().lower() for n in (character_names or ()) if str(n).strip()}
+    if len(active) < 2:
+        return ""
+    matched: List[str] = []
+    for (c1, c2), rule in CHARACTER_PAIR_RELATIONS:
+        if c1.lower() in active and c2.lower() in active:
+            matched.append(f"- {rule}")
+            if len(matched) >= max_pairs:
+                break
+    if not matched:
+        return ""
+    return "KARAKTER HİTAP İLİŞKİLERİ (Yalnızca bu sahnedeki hitap tutarlılığı için):\n" + "\n".join(matched)
+
+
+def build_character_voice_context(
+    text: str,
+    max_characters: int = 8,
+    fallback_names: Optional[Iterable[str]] = None,
+) -> str:
+    """Return concise voice guidelines for characters in the chunk plus optional active-scene fallbacks."""
+    scored = _score_voice_profiles(text)
+    selected_notes: List[str] = []
+    selected_names: Set[str] = set()
+    for _hits, _idx, name, note in scored:
+        if len(selected_notes) >= max_characters:
+            break
+        selected_names.add(name.lower())
+        selected_notes.append(note)
+
+    if fallback_names and len(selected_notes) < max_characters:
+        fb_ordered = [str(n).strip().lower() for n in fallback_names if str(n).strip()]
+        fb_set = set(fb_ordered) - selected_names
+        if fb_set:
+            compiled_profiles = _get_compiled_voice_profiles()
+            by_lower = {name.lower(): (name, note) for name, _pats, note in compiled_profiles}
+            for fb_low in fb_ordered:
+                if fb_low in selected_names:
+                    continue
+                hit = by_lower.get(fb_low)
+                if hit:
+                    selected_names.add(fb_low)
+                    selected_notes.append(f"- {hit[1]}")
+                    if len(selected_notes) >= max_characters:
+                        break
+
+    if not selected_notes:
+        return ""
+    return "KARAKTER KONUŞMA ÜSLUBU (Yalnızca bu parçadaki diyalog tonu için sadık rehber):\n" + "\n".join(selected_notes)

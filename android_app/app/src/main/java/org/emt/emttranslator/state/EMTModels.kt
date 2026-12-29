@@ -70,6 +70,7 @@ data class LibraryChapterItem(
 data class ReaderBlock(
     val kind: String, // "text" or "sep"
     val text: String,
+    val originalText: String = "",
     val paragraphIndex: Int = 0,
     val speaker: String = "",
     val speakerConfidence: Float = 0f,
@@ -91,6 +92,7 @@ data class ReaderChapterState(
     val epubPath: String = "",
     val speakerCount: Int = 0,
     val showSpeakers: Boolean = true,
+    val showOriginal: Boolean = false,
     val blocks: List<ReaderBlock> = emptyList(),
     val isLoading: Boolean = false,
 )
@@ -201,6 +203,10 @@ data class SettingsState(
     val autoUpdateModels: Boolean = true,
     val autoTagSpeakers: Boolean = false,
     val includeSpeakersInEpub: Boolean = true,
+    val includeBilingualEpub: Boolean = false,
+    val advancedQualityMode: Boolean = false,
+    val layerCPreSpeaker: Boolean = true,
+    val layerCSelectivePolish: Boolean = true,
     val translationThinkingLevel: String = "low",
     val speakerThinkingLevel: String = "low",
     val translationBatchChars: Int = 5000,

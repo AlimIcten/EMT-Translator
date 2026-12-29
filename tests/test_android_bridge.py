@@ -499,6 +499,83 @@ class AndroidBridgeTests(unittest.TestCase):
             finally:
                 bridge.close()
 
+    def test_v270_reader_paragraph_edit_bilingual_and_layer_c_defaults(self):
+        import os as _os
+        orig_cwd = _os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "data"
+            seed = Path(tmp) / "seed"
+            seed.mkdir(parents=True)
+            (seed / "glossary.json").write_text('{"characters": {"Subaru": "Subaru"}}', encoding="utf-8")
+            (seed / "character_voices.json").write_text('{"characters": []}', encoding="utf-8")
+            bridge = EMTBridge(str(root), str(seed))
+            try:
+                # 1. Layer C default is OFF
+                st_snap = json.loads(bridge.get_settings_snapshot())
+                self.assertTrue(st_snap["ok"])
+                self.assertFalse(st_snap["advanced_quality_mode"])
+                self.assertTrue(st_snap["layer_c_pre_speaker"])
+                self.assertTrue(st_snap["layer_c_selective_polish"])
+                self.assertFalse(st_snap["include_bilingual_epub"])
+
+                # 2. Seed a completed chapter checkpoint
+                cp_mgr = bridge.session.checkpoint_manager()
+                state = cp_mgr.create_state(
+                    chapter_id="arc1_chapter1",
+                    paragraphs=["He *sighed* softly.", "「おはよう」"],
+                    chapter_title="Test",
+                    arc_number=1,
+                    source_type="syosetu",
+                )
+                state.translated_paragraphs = ["Hafifçe *iç çekti*.", '"Günaydın."']
+                state.translated_chapter_title = "Bölüm 1: Test"
+                state.status = "completed"
+                state.text_status = "completed"
+                state.title_status = "completed"
+                cp_mgr.save(state)
+
+                # 3. Reader includes original_text and show_original
+                r_res = json.loads(bridge.get_reader_chapter(state.chapter_id))
+                self.assertTrue(r_res["ok"])
+                self.assertFalse(r_res["show_original"])
+                self.assertEqual(r_res["blocks"][0]["original_text"], "He *sighed* softly.")
+
+                # 4. Paragraph edit validation & persistence
+                bad_idx = json.loads(bridge.update_paragraph_translation(state.chapter_id, 99, "Deneme"))
+                self.assertFalse(bad_idx["ok"])
+                self.assertEqual(bad_idx["code"], "invalid_index")
+
+                empty_txt = json.loads(bridge.update_paragraph_translation(state.chapter_id, 0, "   "))
+                self.assertFalse(empty_txt["ok"])
+                self.assertEqual(empty_txt["code"], "invalid")
+
+                ok_edit = json.loads(bridge.update_paragraph_translation(state.chapter_id, 0, "Sessizce iç çekti."))
+                self.assertTrue(ok_edit["ok"])
+                reloaded = cp_mgr.load(state.chapter_id)
+                self.assertEqual(reloaded.translated_paragraphs[0], "Sessizce iç çekti.")
+                self.assertEqual(reloaded.epub_status, "pending")
+
+                # 5. Busy lock protects edit & retranslate
+                with bridge._lock:
+                    bridge._is_running = True
+                try:
+                    b1 = json.loads(bridge.update_paragraph_translation(state.chapter_id, 0, "X"))
+                    b2 = json.loads(bridge.retranslate_paragraph(state.chapter_id, 0))
+                    self.assertEqual(b1["code"], "busy")
+                    self.assertEqual(b2["code"], "busy")
+                finally:
+                    with bridge._lock:
+                        bridge._is_running = False
+
+                # 6. Bilingual EPUB export succeeds and keeps separate filename
+                bi_res = json.loads(bridge.export_bilingual_epub(state.chapter_id))
+                self.assertTrue(bi_res["ok"])
+                self.assertTrue(bi_res["epub_path"].endswith("_Bilingual.epub"))
+                self.assertTrue(Path(bi_res["epub_path"]).is_file())
+            finally:
+                _os.chdir(orig_cwd)
+                bridge.close()
+
 
 if __name__ == "__main__":
     unittest.main()

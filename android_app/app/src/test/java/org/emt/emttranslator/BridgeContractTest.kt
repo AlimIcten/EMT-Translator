@@ -300,4 +300,31 @@ class BridgeContractTest {
             assertEquals(themeId, st.uiReaderTheme)
         }
     }
+
+    @Test
+    fun parseSettings_decodesOptionalLayerCFlagsWithSafeDefaults() {
+        val defaultPayload = JSONObject("""{"ok": true}""")
+        val defSt = BridgeParser.parseSettings(defaultPayload)
+        assertFalse(defSt.advancedQualityMode)
+        assertTrue(defSt.layerCPreSpeaker)
+        assertTrue(defSt.layerCSelectivePolish)
+        assertFalse(defSt.includeBilingualEpub)
+
+        val enabledPayload = JSONObject(
+            """
+            {
+              "ok": true,
+              "advanced_quality_mode": true,
+              "layer_c_pre_speaker": false,
+              "layer_c_selective_polish": true,
+              "include_bilingual_epub": true
+            }
+            """.trimIndent(),
+        )
+        val enSt = BridgeParser.parseSettings(enabledPayload)
+        assertTrue(enSt.advancedQualityMode)
+        assertFalse(enSt.layerCPreSpeaker)
+        assertTrue(enSt.layerCSelectivePolish)
+        assertTrue(enSt.includeBilingualEpub)
+    }
 }

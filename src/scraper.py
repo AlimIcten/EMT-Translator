@@ -235,6 +235,92 @@ _MEANINGFUL_TEXT_RE = re.compile(
 )
 
 
+_EMPHASIS_BOUTEN_RE = re.compile(r"^[・•ヽヾゝゞ﹅﹆\s]+$")
+_HIRAGANA_READING_RE = re.compile(r"^[\u3040-\u309f\u30fc\s]+$")
+_KANJI_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_PUNCT_ONLY_RE = re.compile(r"^[\s\W_]+$", re.UNICODE)
+
+
+def _extract_syosetu_node_text(node) -> str:
+    """Extract Syosetu text while smartly handling <ruby>/<rt> furigana."""
+    if not isinstance(node, Tag):
+        return str(node)
+    tag_name = (node.name or "").lower()
+    if tag_name in ("rt", "rp"):
+        return ""
+    if tag_name == "br":
+        return " "
+    if tag_name == "ruby":
+        base_parts: List[str] = []
+        rt_parts: List[str] = []
+        for child in node.children:
+            if isinstance(child, Tag) and (child.name or "").lower() == "rt":
+                rt_parts.append(child.get_text("", strip=True))
+            elif isinstance(child, Tag) and (child.name or "").lower() == "rp":
+                continue
+            else:
+                base_parts.append(_extract_syosetu_node_text(child))
+        base = "".join(base_parts).strip()
+        rt = "".join(rt_parts).strip()
+        if not rt or rt == base or _EMPHASIS_BOUTEN_RE.match(rt):
+            return base
+        # Standard hiragana reading on kanji -> drop redundant furigana so glossary & LLM stay clean.
+        if _HIRAGANA_READING_RE.match(rt) and _KANJI_CHAR_RE.search(base):
+            return base
+        # Stylistic / katakana / double-meaning furigana (e.g. 魔女<rt>サテラ</rt>) -> preserve in parens.
+        if base:
+            return f"{base}（{rt}）"
+        return rt
+    return "".join(_extract_syosetu_node_text(child) for child in node.children)
+
+
+def _extract_syosetu_paragraph_text(p_tag: Tag) -> str:
+    """Extract clean Syosetu paragraph text with smart <ruby> handling."""
+    if p_tag is None:
+        return ""
+    return _extract_syosetu_node_text(p_tag).strip()
+
+
+def _wrap_italic_markdown(inner: str) -> str:
+    """Wrap meaningful emphasis text in *...* keeping outer whitespace outside."""
+    if not inner:
+        return ""
+    lead_len = len(inner) - len(inner.lstrip())
+    trail_len = len(inner) - len(inner.rstrip())
+    lead = inner[:lead_len]
+    trail = inner[len(inner) - trail_len:] if trail_len else ""
+    core = inner.strip()
+    if not core or _PUNCT_ONLY_RE.match(core):
+        return inner
+    if core.startswith("*") and core.endswith("*") and len(core) >= 2:
+        return inner
+    # Avoid breaking scene separators like * * *
+    if re.fullmatch(r"[\*\s]+", core):
+        return inner
+    return f"{lead}*{core}*{trail}"
+
+
+def _extract_wct_node_text(node, *, inside_italic: bool = False) -> str:
+    """Extract WCT text preserving <em>/<i> spans as lightweight *...* italics."""
+    if not isinstance(node, Tag):
+        return str(node)
+    tag_name = (node.name or "").lower()
+    if tag_name == "br":
+        return " "
+    if tag_name in ("em", "i") and not inside_italic:
+        inner = "".join(_extract_wct_node_text(child, inside_italic=True) for child in node.children)
+        return _wrap_italic_markdown(inner)
+    return "".join(_extract_wct_node_text(child, inside_italic=inside_italic) for child in node.children)
+
+
+def _extract_wct_paragraph_text(node: Tag) -> str:
+    """Extract normalized WCT paragraph text keeping inline italics as *...*."""
+    if node is None:
+        return ""
+    raw = _extract_wct_node_text(node)
+    return re.sub(r"\s+", " ", raw).strip()
+
+
 def is_meaningful_paragraph(text: str) -> bool:
     """Metinde çevrilebilir harf/rakam/Japonca karakter olup olmadığını döner."""
     return bool(text and _MEANINGFUL_TEXT_RE.search(text))
@@ -813,10 +899,10 @@ class SyosetuScraper:
         soup = BeautifulSoup(html, "html.parser")
 
         title_elem = soup.select_one(self.SELECTORS["content_title"])
-        title = title_elem.get_text(strip=True) if title_elem else f"Bölüm {chapter_index}"
+        title = _extract_syosetu_paragraph_text(title_elem) if title_elem else f"Bölüm {chapter_index}"
 
         arc_elem = soup.select_one(self.SELECTORS["arc_info"])
-        arc_title = arc_elem.get_text(strip=True) if arc_elem else ""
+        arc_title = _extract_syosetu_paragraph_text(arc_elem) if arc_elem else ""
         arc_number = self._extract_arc_number(arc_title)
 
         body = soup.select_one(self.SELECTORS["content_body"])
@@ -825,7 +911,7 @@ class SyosetuScraper:
 
         paragraphs: List[str] = []
         for p in body.select("p"):
-            raw_p = p.get_text(strip=True)
+            raw_p = _extract_syosetu_paragraph_text(p)
             if not raw_p:
                 continue
             if not is_meaningful_paragraph(raw_p):
@@ -1219,7 +1305,7 @@ class WCTScraper:
                     paragraphs.append("* * *")
                 continue
 
-            text = re.sub(r"\s+", " ", node.get_text("", strip=False)).strip()
+            text = _extract_wct_paragraph_text(node)
             if not text:
                 continue
 

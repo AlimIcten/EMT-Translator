@@ -409,3 +409,212 @@ async def tag_chapter_speakers(
         "model_used": last_model,
         "smart_models": smart_models,
     }
+
+
+async def tag_source_speakers(
+    state: TranslationState,
+    *,
+    config: Any,
+    checkpoint_manager: CheckpointManager,
+    rate_limiter: Any,
+    data_dir: Path,
+    post: Optional[Callable] = None,
+    cancel_event: Optional[Event] = None,
+    log=None,
+    window_size: int = 80,
+    thinking_level: str = "low",
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
+) -> Dict[str, Any]:
+    """Pre-translation Layer-C speaker mapping directly on raw source paragraphs."""
+    active_log = log or logger
+    originals = list(state.original_paragraphs or [])
+    total = len(originals)
+    if total == 0:
+        return {"tagged_count": 0, "dialogue_count": 0, "model_used": "", "smart_models": []}
+
+    dialogue_indices = [
+        idx for idx in range(total)
+        if originals[idx].strip() and is_dialogue_paragraph(originals[idx], "")
+    ]
+    if not dialogue_indices:
+        return {"tagged_count": 0, "dialogue_count": 0, "model_used": "", "smart_models": []}
+
+    api_mgr, smart_models = build_smart_speaker_api_manager(config, data_dir, log=active_log)
+    client = GeminiClient(api_mgr, rate_limiter, post=post)
+
+    if not isinstance(state.paragraph_speakers, dict):
+        state.paragraph_speakers = {}
+    else:
+        state.paragraph_speakers = deepcopy(state.paragraph_speakers)
+
+    known_speakers: List[str] = []
+    resolved_by_idx: Dict[int, str] = {}
+    for k, entry in state.paragraph_speakers.items():
+        try:
+            p_idx = int(k)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(entry, dict) and entry.get("status") in {"approved", "suggested"}:
+            name = str(entry.get("speaker") or "").strip()
+            if name:
+                resolved_by_idx[p_idx] = name
+                if name != "???" and name not in known_speakers:
+                    known_speakers.append(name)
+
+    win = max(20, int(window_size or 80))
+    tagged_count = 0
+    last_model = ""
+    total_windows = (total + win - 1) // win
+
+    for w_idx, start in enumerate(range(0, total, win), start=1):
+        if cancel_event and cancel_event.is_set():
+            raise TranslationCancelledError("Çeviri öncesi konuşmacı tespiti iptal edildi.")
+        end = min(total, start + win)
+        target_ids = {
+            idx for idx in dialogue_indices
+            if start <= idx < end
+            and str(state.paragraph_speakers.get(str(idx), {}).get("status") or "")
+            not in {"approved", "rejected", "suggested"}
+        }
+        if not target_ids:
+            continue
+
+        ctx_start = max(0, start - 8)
+        lines: List[str] = []
+        for idx in range(ctx_start, end):
+            orig_p = originals[idx].strip()
+            if not orig_p:
+                continue
+            if is_separator_paragraph(orig_p):
+                lines.append("--- SAHNE GEÇİŞİ ---")
+                continue
+            if idx in target_ids:
+                lines.append(f"[DİYALOG idx={idx}] {orig_p}")
+            elif idx in resolved_by_idx:
+                lines.append(f"[KONUŞAN: {resolved_by_idx[idx]}] {orig_p}")
+            else:
+                lines.append(f"[ANLATIM] {orig_p}")
+
+        if not lines:
+            continue
+
+        cast_note = ""
+        if known_speakers:
+            cast_note = (
+                "BÖLÜMDE ŞİMDİYE KADAR TESPİT EDİLEN KARAKTERLER / KOD ADLARI "
+                "(adı öğrenilen karakter için artık '???' kullanma): "
+                + ", ".join(known_speakers[-20:])
+                + "\n\n"
+            )
+
+        prompt = (
+            cast_note
+            + "Aşağıdaki orijinal Re:Zero bölüm kesitinde yalnızca [DİYALOG idx=...] satırları için "
+            "konuşmacı önerisi üret (spoiler kuralına sıkı uy):\n\n"
+            + "\n".join(lines)
+        )
+        from .ai_providers import normalize_thinking_level
+        gen_cfg: Dict[str, Any] = {"temperature": 0.1, "maxOutputTokens": 4096}
+        norm_thinking = normalize_thinking_level(thinking_level, default="low")
+        if norm_thinking == "off":
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "OFF", "thinkingBudget": 0}
+        elif norm_thinking == "minimal":
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+        elif norm_thinking == "low":
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+        elif norm_thinking == "high":
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "HIGH"}
+
+        payload = {
+            "systemInstruction": {"parts": [{"text": SPEAKER_SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": gen_cfg,
+        }
+        fallback_payload = {
+            "systemInstruction": {"parts": [{"text": SPEAKER_SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096},
+        } if "thinkingConfig" in gen_cfg else {
+            "contents": [{"role": "user", "parts": [{"text": f"{SPEAKER_SYSTEM_PROMPT}\n\n{prompt}"}]}],
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096},
+        }
+
+        if progress_cb is not None:
+            try:
+                progress_cb(w_idx, total_windows, f"Ön konuşmacı taraması {w_idx}/{total_windows}")
+            except Exception:
+                pass
+
+        max_attempts = max(4, len(api_mgr.model_configs))
+        failed_models: set[str] = set()
+        last_error: Optional[Exception] = None
+        suggestions: List[Dict[str, Any]] = []
+        succeeded = False
+        for attempt in range(max_attempts):
+            if cancel_event and cancel_event.is_set():
+                raise TranslationCancelledError("Çeviri öncesi konuşmacı tespiti iptal edildi.")
+            key_cfg = await api_mgr.get_next_async(
+                is_fallback=(attempt > 0),
+                cancel_event=cancel_event,
+                exclude_models=failed_models,
+                max_total_wait=20.0,
+            )
+            if key_cfg.model_name in failed_models:
+                failed_models.clear()
+            try:
+                resp = await client.generate(
+                    key_cfg,
+                    payload,
+                    cancel_event=cancel_event,
+                    timeout=60.0,
+                    fallback_payload=fallback_payload,
+                )
+                raw = extract_text(resp)
+                suggestions = parse_speaker_suggestions(raw)
+                last_model = key_cfg.model_name
+                succeeded = True
+                break
+            except (TranslationCancelledError, AllKeysExhaustedError, APIBudgetError):
+                raise
+            except APIPairUnavailableError as exc:
+                last_error = exc
+                await interruptible_sleep(0.25, cancel_event)
+            except RateLimitError as exc:
+                last_error = exc
+                wait_s = rate_limiter.report_rate_limit_error()
+                await interruptible_sleep(min(wait_s, 1.5), cancel_event)
+            except Exception as exc:
+                last_error = exc
+                failed_models.add(key_cfg.model_name)
+                active_log.warning("Ön konuşmacı tespiti denemesi başarısız (%s): %s", key_cfg.model_name, exc)
+                await interruptible_sleep(min(retry_delay(attempt), 1.5), cancel_event)
+
+        if not succeeded:
+            raise TranslationError(
+                "PRE_SPEAKER_TAGGING_FAILED",
+                f"Çeviri öncesi konuşmacı kılavuzu oluşturulamadı: {last_error}",
+            )
+
+        for item in suggestions:
+            p_idx = item["idx"]
+            if p_idx not in target_ids:
+                continue
+            state.paragraph_speakers[str(p_idx)] = {
+                "speaker": item["speaker"],
+                "confidence": item["confidence"],
+                "reason": item["reason"],
+                "status": "suggested",
+            }
+            resolved_by_idx[p_idx] = item["speaker"]
+            if item["speaker"] != "???" and item["speaker"] not in known_speakers:
+                known_speakers.append(item["speaker"])
+            tagged_count += 1
+
+        checkpoint_manager.save(state)
+
+    return {
+        "tagged_count": tagged_count,
+        "dialogue_count": len(dialogue_indices),
+        "model_used": last_model,
+        "smart_models": smart_models,
+    }

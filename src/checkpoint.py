@@ -102,6 +102,8 @@ class TranslationState:
     export_status: str = "pending"
     chapter_key: str = ''
     paragraph_speakers: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    chapter_summary: str = ""
+    chapter_relations: List[str] = field(default_factory=list)
 
     @property
     def progress_percent(self) -> float:
@@ -156,6 +158,16 @@ class TranslationState:
         migrated.setdefault("api_calls", 0)
         migrated.setdefault("total_tokens", 0)
         migrated.setdefault("paragraph_speakers", {})
+        migrated.setdefault("chapter_summary", "")
+        if not isinstance(migrated["chapter_summary"], str):
+            migrated["chapter_summary"] = ""
+        migrated.setdefault("chapter_relations", [])
+        if not isinstance(migrated["chapter_relations"], list):
+            migrated["chapter_relations"] = []
+        else:
+            migrated["chapter_relations"] = [
+                str(r).strip() for r in migrated["chapter_relations"] if str(r).strip()
+            ][:6]
         if raw_version < 3:
             # Eski dosya okurken değiştirilmez; ilk yazımda eski şema yedeklenir.
             title = migrated['translated_chapter_title']

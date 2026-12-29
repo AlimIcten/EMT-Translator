@@ -5,9 +5,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -61,6 +64,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +91,28 @@ import org.emt.emttranslator.ui.theme.LiterataFont
 import org.emt.emttranslator.ui.theme.LocalEMTColors
 import org.emt.emttranslator.ui.theme.PlusJakartaSans
 
+private val INLINE_ITALIC_REGEX = Regex("""\*(?!\s)([^*\n]+?)(?<!\s)\*""")
+
+private fun parseInlineItalics(text: String): AnnotatedString {
+    if (!text.contains('*')) return AnnotatedString(text)
+    return buildAnnotatedString {
+        var cursor = 0
+        for (match in INLINE_ITALIC_REGEX.findAll(text)) {
+            if (match.range.first > cursor) {
+                append(text.substring(cursor, match.range.first))
+            }
+            val start = length
+            append(match.groupValues[1])
+            addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, length)
+            cursor = match.range.last + 1
+        }
+        if (cursor < text.length) {
+            append(text.substring(cursor))
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReaderScreen(
     vm: EMTViewModel,
@@ -102,6 +131,8 @@ fun ReaderScreen(
         var showReaderMenu by remember { mutableStateOf(false) }
         var editingSpeakerBlock by remember { mutableStateOf<ReaderBlock?>(null) }
         var speakerNameDraft by remember { mutableStateOf("") }
+        var editingParagraphBlock by remember { mutableStateOf<ReaderBlock?>(null) }
+        var paragraphTextDraft by remember { mutableStateOf("") }
         var controlsVisible by remember { mutableStateOf(true) }
         var restoredForId by remember { mutableStateOf("") }
 
@@ -272,14 +303,37 @@ fun ReaderScreen(
                                         )
                                     }
                                 }
+                                val isBusyPara = vm.paragraphBusyIndex == block.paragraphIndex
                                 Text(
-                                    text = block.text,
-                                    color = c.text,
+                                    text = parseInlineItalics(block.text),
+                                    color = if (isBusyPara) c.textMuted else c.text,
                                     fontFamily = LiterataFont,
                                     fontWeight = FontWeight.Normal,
                                     fontSize = vm.readerFontSize.sp,
                                     lineHeight = (vm.readerFontSize * 1.65f).sp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .combinedClickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = { controlsVisible = !controlsVisible },
+                                            onLongClick = {
+                                                editingParagraphBlock = block
+                                                paragraphTextDraft = block.text
+                                            },
+                                        ),
                                 )
+                                if (state.showOriginal && block.originalText.isNotBlank()) {
+                                    Text(
+                                        text = parseInlineItalics(block.originalText),
+                                        color = c.textMuted,
+                                        fontFamily = LiterataFont,
+                                        fontStyle = FontStyle.Italic,
+                                        fontSize = (vm.readerFontSize - 2).coerceAtLeast(11).sp,
+                                        lineHeight = ((vm.readerFontSize - 2).coerceAtLeast(11) * 1.5f).sp,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -416,6 +470,34 @@ fun ReaderScreen(
                                         onClick = {
                                             showReaderMenu = false
                                             showSpeakerMenuSheet = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (state.showOriginal) "Orijinali Gizle" else "Orijinal Metni Göster",
+                                                color = c.text,
+                                                fontFamily = PlusJakartaSans,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.Translate, contentDescription = null, tint = if (state.showOriginal) c.accent else c.textSub, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            showReaderMenu = false
+                                            vm.toggleReaderShowOriginal()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Çift Dilli EPUB Oluştur", color = c.text, fontFamily = PlusJakartaSans) },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, tint = c.textSub, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            showReaderMenu = false
+                                            vm.exportBilingualEpub(state.chapterId) { path ->
+                                                onOpenExternalFile(path)
+                                            }
                                         },
                                     )
                                     DropdownMenuItem(
@@ -716,6 +798,96 @@ fun ReaderScreen(
                             },
                         )
                     }
+                }
+            }
+        }
+
+        val editPara = editingParagraphBlock
+        if (editPara != null) {
+            val isSavingPara = vm.paragraphBusyIndex == editPara.paragraphIndex
+            EMTModalBottomSheet(onDismissRequest = { if (!isSavingPara) editingParagraphBlock = null }) {
+                Column(
+                    Modifier
+                        .verticalScroll(rememberScrollState())
+                        .imePadding()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = "Paragrafı Düzenle",
+                        color = c.text,
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                    )
+                    if (editPara.originalText.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = editPara.originalText,
+                            color = c.textMuted,
+                            fontFamily = LiterataFont,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.surfaceAlt)
+                                .padding(10.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = paragraphTextDraft,
+                        onValueChange = { paragraphTextDraft = it },
+                        enabled = !isSavingPara,
+                        label = { Text("Türkçe Metin", fontFamily = PlusJakartaSans) },
+                        minLines = 3,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = c.text,
+                            unfocusedTextColor = c.text,
+                            focusedBorderColor = c.accent,
+                            unfocusedBorderColor = c.divider,
+                            cursorColor = c.accent,
+                        ),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CompactPillButton(
+                            text = if (isSavingPara) "İşleniyor…" else "Kaydet",
+                            filled = true,
+                            enabled = !isSavingPara && paragraphTextDraft.isNotBlank(),
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                vm.updateParagraphTranslation(
+                                    state.chapterId,
+                                    editPara.paragraphIndex,
+                                    paragraphTextDraft,
+                                ) { ok ->
+                                    if (ok) editingParagraphBlock = null
+                                }
+                            },
+                        )
+                        CompactPillButton(
+                            text = "Yeniden Çevir",
+                            filled = false,
+                            enabled = !isSavingPara,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                vm.retranslateParagraph(state.chapterId, editPara.paragraphIndex) { newText ->
+                                    if (newText != null) {
+                                        paragraphTextDraft = newText
+                                        editingParagraphBlock = null
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
             }
         }

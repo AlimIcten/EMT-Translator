@@ -765,18 +765,63 @@ class Glossary:
             return text
         return self._post_process_re.sub(r"\1", text)
 
-    def get_compact_context(self, text: str, max_terms: int = 30) -> str:
+    def extract_matched_safe_terms(self, text: str, max_terms: int = 40) -> List[Tuple[str, str]]:
+        """Return (source, target) pairs from safe proper-noun categories found in ``text``."""
+        if not text:
+            return []
+        self._refresh_user_terms()
+        _, mapping, latin_entries, by_word, _, _, safe_cjk_re = self._matching
+        found: Dict[str, str] = {}
+        if safe_cjk_re is not None:
+            for matched_jp in safe_cjk_re.findall(text):
+                if matched_jp not in found and matched_jp in mapping:
+                    found[matched_jp] = mapping[matched_jp][0]
+                    if len(found) >= max_terms:
+                        break
+        if len(found) < max_terms and latin_entries:
+            norm_text = _normalize_apostrophe(text)
+            text_lower = norm_text.lower()
+            text_words = set(re.findall(r"[a-z0-9]+", text_lower))
+            candidates = []
+            for word in chain(("",), text_words):
+                bucket = by_word.get(word)
+                if isinstance(bucket, int):
+                    candidates.append(bucket)
+                elif bucket:
+                    candidates.extend(bucket)
+            for index in sorted(candidates):
+                orig_key, low_key, tr_val, word_re = latin_entries[index][:4]
+                cat = mapping.get(orig_key, ("", ""))[1]
+                if cat not in SAFE_PREPROCESS_CATEGORIES:
+                    continue
+                if low_key in text_lower:
+                    if word_re is not None and not word_re.search(norm_text):
+                        continue
+                    found[orig_key] = tr_val
+                    if len(found) >= max_terms:
+                        break
+        return list(found.items())
+
+    def get_compact_context(
+        self,
+        text: str,
+        max_terms: int = 30,
+        exclude_terms: Optional[Set[str]] = None,
+    ) -> str:
         """Return matching terms, preserving CJK and longest-Latin ordering."""
         if not text:
             return ""
 
         self._refresh_user_terms()
         cjk_re, mapping, latin_entries, by_word, _, _, _ = self._matching
+        excluded_lower = {str(t).lower() for t in exclude_terms} if exclude_terms else set()
         found_terms: Dict[str, str] = {}
 
         # 1. Japonca Terimler: 3000 elemanlı Python döngüsü yerine tek C-Regex taraması
         if cjk_re is not None:
             for matched_jp in cjk_re.findall(text):
+                if matched_jp in excluded_lower or matched_jp.lower() in excluded_lower:
+                    continue
                 if matched_jp not in found_terms and matched_jp in mapping:
                     found_terms[matched_jp] = mapping[matched_jp][0]
                     if len(found_terms) >= max_terms:
@@ -799,6 +844,8 @@ class Glossary:
             for index in sorted(candidates):
                 entry = latin_entries[index]
                 orig_key, low_key, tr_val, word_re = entry[0], entry[1], entry[2], entry[3]
+                if low_key in excluded_lower:
+                    continue
                 if low_key in text_lower:
                     if word_re is not None and not word_re.search(norm_text):
                         continue

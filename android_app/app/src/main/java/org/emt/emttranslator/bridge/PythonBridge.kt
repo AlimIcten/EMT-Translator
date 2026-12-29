@@ -135,6 +135,20 @@ class PythonBridge(
         speakerName: String = "",
     ): JSONObject = callJson("update_paragraph_speaker", chapterId, paragraphIndex, action, speakerName)
 
+    suspend fun updateParagraphTranslation(
+        chapterId: String,
+        paragraphIndex: Int,
+        newText: String,
+    ): JSONObject = callJson("update_paragraph_translation", chapterId, paragraphIndex, newText)
+
+    suspend fun retranslateParagraph(
+        chapterId: String,
+        paragraphIndex: Int,
+    ): JSONObject = callJson("retranslate_paragraph", chapterId, paragraphIndex)
+
+    suspend fun exportBilingualEpub(chapterId: String): JSONObject =
+        callJson("export_bilingual_epub", chapterId)
+
     suspend fun buildOmnibus(source: String, arc: Int): JSONObject =
         callJson("build_omnibus", source, arc)
 

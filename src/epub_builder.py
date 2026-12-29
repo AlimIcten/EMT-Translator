@@ -28,9 +28,20 @@ logger = get_logger()
 _XML_INVALID_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
 
+_INLINE_ITALIC_RE = re.compile(r"\*(?!\s)([^*\n]+?)(?<!\s)\*")
+
+
 def _xml_escape(value: str, *, quote: bool = False) -> str:
     cleaned = _XML_INVALID_RE.sub("", str(value or ""))
     return html.escape(cleaned, quote=quote)
+
+
+def _render_inline_xhtml(value: str) -> str:
+    """Escape XML first, then render balanced *...* emphasis spans as <em>...</em>."""
+    escaped = _xml_escape(value)
+    if "*" not in escaped:
+        return escaped
+    return _INLINE_ITALIC_RE.sub(r"<em>\1</em>", escaped)
 
 
 DEFAULT_CSS = """
@@ -90,6 +101,15 @@ p.scene-break {
 
 .speaker-label {
     font-weight: bold;
+}
+
+.original-text {
+    font-size: 0.88em;
+    opacity: 0.68;
+    font-style: italic;
+    text-indent: 0;
+    margin-top: -0.35em;
+    margin-bottom: 0.85em;
 }
 
 .notes-block {
@@ -188,6 +208,8 @@ class EPUBBuilder:
         translator_notes: Optional[List[str]] = None,
         paragraph_speakers: Optional[dict] = None,
         include_speakers: bool = False,
+        original_paragraphs: Optional[List[str]] = None,
+        bilingual: bool = False,
     ):
         idx = len(self.chapters) + 1
         safe_heading = title.split("\n")[0].strip()
@@ -212,6 +234,7 @@ class EPUBBuilder:
             if isinstance(sp_entry, dict) and str(sp_entry.get("status") or "suggested") != "rejected":
                 sp_name = str(sp_entry.get("speaker") or "").strip().rstrip(": ")
             sp_applied = False
+            wrote_text_line = False
             for line in p.split("\n"):
                 clean_line = line.strip()
                 if not clean_line:
@@ -220,11 +243,17 @@ class EPUBBuilder:
                     p_elements.append(f'<p class="scene-break">{_xml_escape(clean_line)}</p>')
                 elif sp_name and not sp_applied and not clean_line.startswith(f"{sp_name}:"):
                     sp_applied = True
+                    wrote_text_line = True
                     p_elements.append(
-                        f'<p><strong class="speaker-label">{_xml_escape(sp_name)}:</strong> {_xml_escape(clean_line)}</p>'
+                        f'<p><strong class="speaker-label">{_xml_escape(sp_name)}:</strong> {_render_inline_xhtml(clean_line)}</p>'
                     )
                 else:
-                    p_elements.append(f"<p>{_xml_escape(clean_line)}</p>")
+                    wrote_text_line = True
+                    p_elements.append(f"<p>{_render_inline_xhtml(clean_line)}</p>")
+            if bilingual and wrote_text_line and original_paragraphs and p_idx < len(original_paragraphs):
+                orig_line = str(original_paragraphs[p_idx] or "").strip()
+                if orig_line and not is_separator_paragraph(orig_line):
+                    p_elements.append(f'<p class="original-text">{_render_inline_xhtml(orig_line)}</p>')
 
         if not p_elements:
             p_elements.append("<p>&#160;</p>")
@@ -444,6 +473,7 @@ def build_epub_from_state(
     relative_chapter_number = None,
     *, log=None,
     include_speakers: bool = False,
+    bilingual: bool = False,
 ) -> str:
     """TranslationState durumundan tek bölümlük EPUB üretir."""
     builder = EPUBBuilder(log=log) if log is not None else EPUBBuilder()
@@ -466,9 +496,11 @@ def build_epub_from_state(
         translator_notes=state.translator_notes,
         paragraph_speakers=getattr(state, "paragraph_speakers", None),
         include_speakers=include_speakers,
+        original_paragraphs=state.original_paragraphs if bilingual else None,
+        bilingual=bilingual,
     )
 
-    output_path = get_epub_path(state, output_dir, relative_chapter_number)
+    output_path = get_epub_path(state, output_dir, relative_chapter_number, bilingual=bilingual)
     return builder.build(str(output_path))
 
 
@@ -551,17 +583,24 @@ def build_arc_omnibus_epub(
     return builder.build(str(out_file))
 
 
-def get_epub_path(state: TranslationState, output_dir: str = "output", relative_chapter_number=None) -> Path:
+def get_epub_path(
+    state: TranslationState,
+    output_dir: str = "output",
+    relative_chapter_number=None,
+    *,
+    bilingual: bool = False,
+) -> Path:
     """Single source of truth for generated EPUB filenames."""
     source_prefix = "WCT_" if state.source_type == "wct" else ""
+    bi_suffix = "_Bilingual" if bilingual else ""
     if relative_chapter_number is not None and str(relative_chapter_number) != "" and state.arc_number > 0:
         key = normalize_chapter_key(relative_chapter_number)
         if state.chapter_key and state.chapter_key != key:
             raise EPUBError('EPUB bölüm kimliği checkpoint ile eşleşmiyor')
         suffix = '~exact' if 'exact' in state.chapter_id.split('~')[1:] else ''
-        filename = f"ReZero_{source_prefix}Arc{state.arc_number}_Chap{key}{suffix}.epub"
+        filename = f"ReZero_{source_prefix}Arc{state.arc_number}_Chap{key}{suffix}{bi_suffix}.epub"
     else:
         safe_id = state.chapter_id.replace("/", "_").replace("\\", "_")
-        filename = f"{source_prefix}{safe_id}.epub"
+        filename = f"{source_prefix}{safe_id}{bi_suffix}.epub"
 
     return Path(output_dir) / filename

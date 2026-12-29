@@ -836,6 +836,71 @@ fun SettingsScreen(
 
             ThinDivider(Modifier.padding(top = 8.dp))
 
+            // SECTION: ÜST KALİTE MODU (Katman C - Opsiyonel)
+            SectionHeader("ÜST KALİTE MODU")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Üst Kalite Modu", color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Ön konuşmacı kılavuzu ve seçici edebi cilalama · Ek kota kullanır", color = c.textMuted, fontSize = 11.sp)
+                }
+                Switch(
+                    checked = st.advancedQualityMode,
+                    onCheckedChange = { vm.setAdvancedQualityMode(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = c.accentOn,
+                        checkedTrackColor = c.accent,
+                    ),
+                )
+            }
+            if (st.advancedQualityMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 32.dp, end = 20.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Çeviri öncesi konuşmacı kılavuzu", color = c.text, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                    }
+                    Switch(
+                        checked = st.layerCPreSpeaker,
+                        onCheckedChange = { vm.setLayerCPreSpeaker(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = c.accentOn,
+                            checkedTrackColor = c.accent,
+                        ),
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 32.dp, end = 20.dp, top = 4.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Seçici edebi cilalama", color = c.text, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                    }
+                    Switch(
+                        checked = st.layerCSelectivePolish,
+                        onCheckedChange = { vm.setLayerCSelectivePolish(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = c.accentOn,
+                            checkedTrackColor = c.accent,
+                        ),
+                    )
+                }
+            }
+
+            ThinDivider(Modifier.padding(top = 8.dp))
+
             // SECTION: YENİ BÖLÜM TAKİBİ
             SectionHeader("YENİ BÖLÜM TAKİBİ")
 

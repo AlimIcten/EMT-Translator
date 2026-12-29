@@ -40,13 +40,19 @@ from .glossary import (
 from .logger import get_logger
 from .rate_limiter import RateLimiter, get_rate_limiter
 from .scraper import format_fixed_turkish_title, strip_raw_title_prefix
-from .character_voices import build_character_voice_context
+from .character_voices import (
+    build_character_relation_context,
+    build_character_voice_context,
+    extract_mentioned_character_names,
+)
 from .gemini_client import (GeminiClient, post_json_sync as _post_json_sync,
                             extract_text, response_tokens, parse_numbered_response, retry_delay)
 from .translation_qa import (
     find_translation_issue,
     normalize_turkish_punctuation,
     sanitize_short_english_leaks,
+    strip_prompt_artifacts,
+    verify_polished_line,
 )
 
 logger = get_logger()
@@ -160,18 +166,46 @@ class GeminiTranslator:
     SYSTEM_INSTRUCTION_JP = """Sen "Re:Zero kara Hajimeru Isekai Seikatsu" web romanını Japoncadan Türkçeye çeviren profesyonel bir edebiyat çevirmenisin.
 
 KURALLAR:
-1. Metni akıcı, doğal ve edebi bir Türkçeye çevir; Japonca tırnak (「」/『』), köşeli ayraç (《》/«») veya çift çizgi (――) bırakma, standart Türkçe noktalama ("...", —) kullan. Orijinal metinde özellikle İngilizce yazılmamış kısımlarda İngilizce kalıp ("That's right" vb.) bırakma.
-2. <<...>> işaretleri içindeki özel terimleri koru, işaretleri kaldırarak cümleye doğal biçimde yerleştir.
-3. Yalnızca özel karakter isimlerine eklenen saygı/hitap eklerini (-sama, -san, -kun, -chan, -tan, -dono, -sensei) isme bitişik olarak koru (Örn: Emilia-tan, Subaru-kun); normal kelimelere, unvanlara veya fiillere kesinlikle saygı eki ekleme.
-4. Japonca özel zamirleri veya deyimleri "yani..." diye açıklayarak uzatma; karakterin tavrına uygun kısa, vurucu ve doğal Türkçe karşılık kullan.
-5. Sana gönderilen numaralı "[1] ...", "[2] ..." satır formatını birebir koruyarak sadece çeviriyi döndür; fazladan açıklama yazma."""
+1. Metni akıcı, doğal ve edebi bir Türkçeye çevir; kelimesi kelimesine mekanik çeviriden ve gereksiz zamir/özne tekrarından ("O, onun...") kaçın. Japonca tırnak (「」/『』), köşeli ayraç (《》/«») veya çift çizgi (――) bırakma, standart Türkçe noktalama ("...", —) kullan. Orijinal metinde özellikle İngilizce yazılmamış kısımlarda İngilizce kalıp ("That's right" vb.) bırakma.
+2. Metindeki *...* italik vurgu/iç monolog işaretlerini ve varsa 漢字（furigana） çift anlam ipuçlarını doğal Türkçe karşılığıyla koru.
+3. <<...>> işaretleri içindeki özel terimleri koru, işaretleri kaldırarak cümleye doğal biçimde yerleştir.
+4. Yalnızca özel karakter isimlerine eklenen saygı/hitap eklerini (-sama, -san, -kun, -chan, -tan, -dono, -sensei) isme bitişik olarak koru (Örn: Emilia-tan, Subaru-kun); normal kelimelere, unvanlara veya fiillere kesinlikle saygı eki ekleme.
+5. Japonca özel zamirleri veya deyimleri "yani..." diye açıklayarak uzatma; karakterin tavrına uygun kısa, vurucu ve doğal Türkçe karşılık kullan.
+6. Düşünme adımı açıksa önce gizli özneyi, konuşmacının tonunu ve deyim karşılığını kısaca tart; ardından yalnız nihai çeviriyi yaz.
+7. Sana gönderilen numaralı "[1] ...", "[2] ..." satır formatını birebir koruyarak sadece çeviriyi döndür; "(Konuşan: ...)" gibi yardımcı etiketleri çıktıya yazma, fazladan açıklama ekleme.
+
+ÖRNEK:
+[1] 彼はゆっくりと息を吐き、その場に崩れ落ちた。
+-> [1] Yavaşça nefesini bırakıp olduğu yere yığıldı.
+[2] 「まったく、仕方ない奴だ」
+-> [2] "Gerçekten de, iflah olmaz bir adamsın." """
 
     SYSTEM_INSTRUCTION_EN = """Sen "Re:Zero kara Hajimeru Isekai Seikatsu" web romanını İngilizceden (Witch Cult Translations) Türkçeye çeviren profesyonel bir edebiyat çevirmenisin.
 
 KURALLAR:
-1. Metni akıcı, doğal ve edebi bir Türkçeye çevir; çevrilmemiş İngilizce kalıp ("That's right" vb.) bırakma, standart Türkçe noktalama ("...", —) kullan.
-2. Özel karakter isimlerini (Subaru, Emilia, Beatrice, Rem, Ram, Roswaal, Garfiel, Otto, Vincent Vollachia, Todd, Arakiya, Chisha, Yorna, Halibel vb.) ve varsa saygı eklerini (-sama, -san, -kun, -chan, -tan) olduğu gibi koru.
-3. Sana gönderilen numaralı "[1] ...", "[2] ..." satır formatını birebir koruyarak sadece çeviriyi döndür; fazladan açıklama yazma."""
+1. Metni akıcı, doğal ve edebi bir Türkçeye çevir; kelimesi kelimesine mekanik çeviriden ve gereksiz zamir/özne tekrarından ("O, onun...") kaçın. Çevrilmemiş İngilizce kalıp ("That's right" vb.) bırakma, standart Türkçe noktalama ("...", —) kullan.
+2. Metindeki *...* italik iç monolog/vurgu işaretlerini ve WCT "İsim: [...]" diyalog yapısını koru.
+3. Özel karakter isimlerini ve varsa saygı eklerini (-sama, -san, -kun, -chan, -tan, -dono, -sensei) olduğu gibi koru.
+4. Düşünme adımı açıksa önce özneyi, konuşmacının tonunu ve deyim karşılığını kısaca tart; ardından yalnız nihai çeviriyi yaz.
+5. Sana gönderilen numaralı "[1] ...", "[2] ..." satır formatını birebir koruyarak sadece çeviriyi döndür; "(Konuşan: ...)" gibi yardımcı etiketleri çıktıya yazma, fazladan açıklama ekleme.
+
+ÖRNEK:
+[1] He let out a long breath, his knees finally giving out beneath him.
+-> [1] Uzun bir nefes verdi; dizleri sonunda ağırlığını taşıyamayıp çözüldü.
+[2] *No... that can't be right.*
+-> [2] *Hayır... böyle olmamalı.*"""
+
+    POLISH_SYSTEM_INSTRUCTION = """Sen "Re:Zero kara Hajimeru Isekai Seikatsu" Türkçe roman çevirisinin sadık baş editörüsün.
+Görevin verilen her satır için KAYNAK ile TASLAK çeviriyi karşılaştırıp YALNIZCA şu somut kusurları düzeltmektir:
+1. İmla, noktalama ve *...* italik tutarsızlıkları.
+2. Çeviri hatası, eksik/yanlış anlam, yanlış zamir/özne veya sözlük sapması.
+3. Yabancı dil kalıntısı (çevrilmemiş İngilizce/Japonca).
+4. Belirgin çeviri kokusu, aşırı devriklik, gereksiz "O, onun..." tekrarı veya karakter sesine aykırı ton.
+
+KESİN SADAKAT KURALLARI:
+- Anlam ekleme, olay/duygu değiştirme, cümle çıkarma veya özetleme yapma.
+- Satır zaten doğru ve doğal ise BİREBİR aynı bırak.
+- Çıktıda yalnızca "[numara] nihai Türkçe satır" biçimini kullan; "TASLAK:", "KAYNAK:", "DÜZELTME:" veya "(Konuşan: ...)" etiketi yazma."""
 
     SEPARATOR_PATTERN = SEPARATOR_PATTERN
     DEFAULT_THINKING_LEVEL = "low"
@@ -228,6 +262,9 @@ KURALLAR:
             else None
         )
         self.last_title_model: str = ""
+        self.last_chapter_summary: str = ""
+        self.last_chapter_relations: List[str] = []
+        self._last_chunk_had_qa_retry: bool = False
         self.status_callback: Optional[Callable[[str], None]] = None
 
     def _smart_pair_and_client(self):
@@ -249,16 +286,87 @@ KURALLAR:
             return True
         return bool(self.SEPARATOR_PATTERN.match(stripped))
 
-    def _build_system_instruction(self, source_type: str, context_text: str) -> str:
-        parts = [self.SYSTEM_INSTRUCTION_EN if source_type == "wct" else self.SYSTEM_INSTRUCTION_JP]
-        voice_ctx = build_character_voice_context(context_text)
-        if voice_ctx:
-            parts.append(voice_ctx)
+    def _build_system_instruction(self, source_type: str, context_text: str = "") -> str:
+        """Keep systemInstruction 100% static so provider prefix/prompt caching hits on every chunk."""
+        del context_text  # dynamic context lives in the user prompt block
+        return self.SYSTEM_INSTRUCTION_EN if source_type == "wct" else self.SYSTEM_INSTRUCTION_JP
+
+    def _build_dynamic_context_block(
+        self,
+        raw_joined: str,
+        source_type: str,
+        *,
+        exclude_terms: Optional[Set[str]] = None,
+        fallback_character_names: Optional[List[str]] = None,
+        previous_chapter_summary: str = "",
+        previous_context: Optional[List[str]] = None,
+        include_speaker_hint_rule: bool = False,
+    ) -> str:
+        """Build per-chunk dynamic glossary, character voice, relation, and rolling context header."""
+        sections: List[str] = []
         if self.glossary:
-            compact = self.glossary.get_compact_context(context_text)
+            dyn_max_terms = max(30, min(60, len(raw_joined) // 90))
+            compact = self.glossary.get_compact_context(
+                raw_joined,
+                max_terms=dyn_max_terms,
+                exclude_terms=exclude_terms,
+            )
             if compact:
-                parts.append(compact)
-        return "\n\n".join(parts)
+                sections.append(compact)
+
+        mentioned_names = extract_mentioned_character_names(raw_joined, max_characters=8)
+        voice_ctx = build_character_voice_context(
+            raw_joined,
+            max_characters=8,
+            fallback_names=fallback_character_names,
+        )
+        if voice_ctx:
+            sections.append(voice_ctx)
+
+        combined_names = list(dict.fromkeys(list(mentioned_names) + list(fallback_character_names or ())))
+        rel_ctx = build_character_relation_context(combined_names, max_pairs=6)
+        if rel_ctx:
+            sections.append(rel_ctx)
+
+        if previous_chapter_summary and previous_chapter_summary.strip():
+            sections.append(
+                "ÖNCEKİ BÖLÜM ÖZETİ (ÇEVİRME; yalnızca olay ve hitap sürekliliği için oku):\n"
+                + previous_chapter_summary.strip()[:650]
+            )
+
+        if previous_context:
+            trimmed_ctx = [line.strip()[:350] for line in previous_context[-4:] if line and line.strip()]
+            if trimmed_ctx:
+                sections.append(
+                    "REFERANS BAĞLAM (BUNU ÇEVİRME; yalnızca sahne devamlılığı, özne ve hitap tutarlılığı için oku):\n"
+                    + "\n".join(f"> {line}" for line in trimmed_ctx)
+                )
+
+        if include_speaker_hint_rule:
+            sections.append(
+                "KONUŞMACI İPUCU: '(Konuşan: İsim)' ön eki yalnız konuşma tonu, özne ve hitap içindir; çıktıya yazma."
+            )
+
+        return ("\n\n".join(sections) + "\n\n") if sections else ""
+
+    @staticmethod
+    def _build_qa_retry_hint(qa_issues: Set[str]) -> str:
+        hints: List[str] = []
+        if "partial_english_leak" in qa_issues:
+            hints.append("orijinalde olmayan İngilizce ifade ('That's right' vb.) bırakma")
+        if "untranslated_cjk" in qa_issues:
+            hints.append("hiç Japonca karakter (Hiragana/Katakana/Kanji) bırakma")
+        if "truncated_or_summarized" in qa_issues:
+            hints.append("hiçbir cümleyi özetleme veya atlama; paragrafı eksiksiz çevir")
+        if "excessive_expansion_or_repetition" in qa_issues:
+            hints.append("gereksiz tekrar veya uydurma ekleme yapmadan yalnız kaynak cümleyi çevir")
+        if "glossary_mismatch" in qa_issues:
+            hints.append("[Terimler: ...] ve <<...>> özel isim karşılıklarını aynen koru")
+        if "wct_dialogue_format_broken" in qa_issues:
+            hints.append("WCT 'İsim: [...]' diyalog biçimini ve tırnak/ayraçları koru")
+        if not hints:
+            return ""
+        return "ÖNEMLİ DÜZELTME: Önceki denemede sorun tespit edildi — " + "; ".join(hints) + ".\n\n"
 
     @staticmethod
     def _is_dialogue_line(text: str) -> bool:
@@ -583,39 +691,61 @@ KURALLAR:
         source_type: str,
         cancel_event: Optional[Event] = None,
         previous_context: Optional[List[str]] = None,
+        *,
+        fallback_character_names: Optional[List[str]] = None,
+        previous_chapter_summary: str = "",
+        speaker_hints: Optional[Dict[int, str]] = None,
     ) -> List[Tuple[int, TranslationResult]]:
         """Bir grup paragrafı tek API çağrısında numaralandırarak çevirir."""
+        self._last_chunk_had_qa_retry = False
         if not indexed_paragraphs:
             return []
 
         raw_joined = "\n".join(p for _, p in indexed_paragraphs)
-        sys_inst = self._build_system_instruction(source_type, raw_joined)
+        sys_inst = self._build_system_instruction(source_type)
 
+        hint_names: List[str] = []
+        used_speaker_hint = False
         prompt_lines = []
-        for local_idx, (_, text) in enumerate(indexed_paragraphs, start=1):
+        exclude_terms: Set[str] = set()
+        expected_safe_terms: List[Tuple[str, str]] = []
+        if self.glossary:
+            expected_safe_terms = self.glossary.extract_matched_safe_terms(raw_joined, max_terms=45)
+            if source_type == "syosetu":
+                # Exclude safe terms already substituted as <<...>> so compact context quota goes to remaining terms.
+                exclude_terms = {src for src, _tr in expected_safe_terms}
+
+        for local_idx, (orig_idx, text) in enumerate(indexed_paragraphs, start=1):
             processed = (
                 self.glossary.pre_process(text, safe_only=True)
                 if (self.glossary and source_type == "syosetu")
                 else text
             )
-            prompt_lines.append(f"[{local_idx}] {processed}")
+            sp = (speaker_hints or {}).get(orig_idx, "").strip()
+            if sp and sp != "???":
+                used_speaker_hint = True
+                if sp not in hint_names:
+                    hint_names.append(sp)
+                prompt_lines.append(f"[{local_idx}] (Konuşan: {sp}) {processed}")
+            else:
+                prompt_lines.append(f"[{local_idx}] {processed}")
 
-        context_block = ""
-        if previous_context:
-            trimmed_ctx = [line.strip()[:260] for line in previous_context[-3:] if line and line.strip()]
-            if trimmed_ctx:
-                context_block = (
-                    "REFERANS BAĞLAM (BUNU ÇEVİRME; yalnızca sahne devamlılığı, özne ve hitap tutarlılığı için oku):\n"
-                    + "\n".join(f"> {line}" for line in trimmed_ctx)
-                    + "\n\n"
-                )
+        merged_fallbacks = list(dict.fromkeys(list(hint_names) + list(fallback_character_names or ())))
+        context_block = self._build_dynamic_context_block(
+            raw_joined,
+            source_type,
+            exclude_terms=exclude_terms or None,
+            fallback_character_names=merged_fallbacks or None,
+            previous_chapter_summary=previous_chapter_summary,
+            previous_context=previous_context,
+            include_speaker_hint_rule=used_speaker_hint,
+        )
 
         header = (
             context_block
             + "Aşağıdaki numaralı satırların tamamını eksiksiz ve akıcı bir Türkçeye çevir. "
             "Çıktıda kesinlikle Japonca veya çevrilmemiş cümle bırakma; yalnızca [numara] Türkçe çeviri formatında yanıt ver:\n\n"
         )
-        prompt = header + "\n".join(prompt_lines)
         start_t = time.monotonic()
 
         max_attempts = max(8, max(len(self.api_manager.model_configs), len(self.api_manager.keys) * 2))
@@ -625,6 +755,7 @@ KURALLAR:
         failed_models = set()
         last_error = None
         last_qa_issues: Set[str] = set()
+        had_qa_retry = False
         accepted = {}
         accepted_models = {}
         total_tokens = 0
@@ -641,14 +772,27 @@ KURALLAR:
                 failed_models.clear()
             delay = retry_delay(attempt)
             try:
-                retry_hint = ""
-                if attempt > 0 and "partial_english_leak" in last_qa_issues:
-                    retry_hint = (
-                        "ÖNEMLİ DÜZELTME: Önceki denemede orijinalde olmayan İngilizce ifade kaldı; "
-                        "lütfen bu satırları İngilizce kalıp ('That's right' vb.) kullanmadan tamamen doğal Türkçeye çevir.\n\n"
-                    )
-                prompt = header + retry_hint + "\n".join(line for i, line in enumerate(prompt_lines, 1)
-                                                         if i not in accepted)
+                retry_hint = self._build_qa_retry_hint(last_qa_issues) if attempt > 0 else ""
+                pending_lines = [line for i, line in enumerate(prompt_lines, 1) if i not in accepted]
+                neighbor_block = ""
+                if attempt > 0 and accepted:
+                    pending_set = [i for i in range(1, len(indexed_paragraphs) + 1) if i not in accepted]
+                    neighbor_rows: List[str] = []
+                    added_n: Set[int] = set()
+                    for p_i in pending_set:
+                        for n_i in (p_i - 1, p_i + 1):
+                            if n_i in accepted and n_i not in added_n:
+                                added_n.add(n_i)
+                                neighbor_rows.append(f"(Satır {n_i}): {accepted[n_i][:220]}")
+                    if neighbor_rows:
+                        neighbor_rows.sort()
+                        neighbor_block = (
+                            "KABUL EDİLEN KOMŞU SATIRLAR (ÇEVİRME, SADECE BAĞLAM):\n"
+                            + "\n".join(neighbor_rows[:6])
+                            + "\n\n"
+                        )
+
+                prompt = header + retry_hint + neighbor_block + "\n".join(pending_lines)
                 retry_temp = min(0.65, 0.3 + (attempt * 0.1))
                 response_text, tokens = await self._call_gemini(
                     prompt,
@@ -674,8 +818,15 @@ KURALLAR:
                     if self.glossary and cand_line:
                         cand_line = self.glossary.post_process(cand_line)
                     if cand_line:
-                        cand_line = normalize_turkish_punctuation(cand_line)
-                    qa_issue = find_translation_issue(orig_text, cand_line, source_type)
+                        cand_line = normalize_turkish_punctuation(strip_prompt_artifacts(cand_line))
+                    # Avoid infinite retries on glossary_mismatch after 2 attempts (e.g. pronoun/nickname drift).
+                    line_expected = expected_safe_terms if attempt < 2 else None
+                    qa_issue = find_translation_issue(
+                        orig_text,
+                        cand_line,
+                        source_type,
+                        expected_terms=line_expected,
+                    )
                     if (
                         attempt >= 2
                         and qa_issue == "partial_english_leak"
@@ -694,6 +845,7 @@ KURALLAR:
                         accepted_models[local_idx] = key_cfg.model_name
 
                 if invalid_lines:
+                    had_qa_retry = True
                     last_qa_issues = qa_issues_this_try
                     reason_str = f", neden: {','.join(sorted(qa_issues_this_try))}" if qa_issues_this_try else ""
                     raise EmptyResponseError(
@@ -719,6 +871,7 @@ KURALLAR:
                             ),
                         )
                     )
+                self._last_chunk_had_qa_retry = had_qa_retry
                 return results
 
             except RateLimitError as e:
@@ -943,6 +1096,294 @@ KURALLAR:
             self.logger.debug(f"Bölüm ön terim taraması atlandı: {exc}")
             return []
 
+    @classmethod
+    def _should_polish_chunk(
+        cls,
+        chunk_items: List[Tuple[int, str]],
+        had_qa_retry: bool,
+    ) -> bool:
+        """Selectively polish chunks with high dialogue density, long prose, or QA retries."""
+        if not chunk_items:
+            return False
+        if had_qa_retry:
+            return True
+        total_chars = sum(len(text) for _, text in chunk_items)
+        if total_chars >= 2200:
+            return True
+        dlg_count = sum(1 for _, text in chunk_items if cls._is_dialogue_line(text))
+        return (dlg_count / len(chunk_items)) >= 0.35
+
+    async def _polish_chunk(
+        self,
+        chunk_items: List[Tuple[int, str]],
+        draft_results: List[Tuple[int, TranslationResult]],
+        source_type: str,
+        *,
+        fallback_character_names: Optional[List[str]] = None,
+        speaker_hints: Optional[Dict[int, str]] = None,
+        cancel_event: Optional[Event] = None,
+    ) -> List[Tuple[int, TranslationResult]]:
+        """Optional Layer-C faithful literary polish pass with strict guardrails."""
+        if not chunk_items or not draft_results:
+            return draft_results
+        draft_by_orig = {orig_idx: res for orig_idx, res in draft_results}
+        raw_joined = "\n".join(text for _, text in chunk_items)
+        hint_names: List[str] = []
+        blocks: List[str] = []
+        for local_idx, (orig_idx, orig_text) in enumerate(chunk_items, start=1):
+            draft = draft_by_orig[orig_idx].translated
+            sp = (speaker_hints or {}).get(orig_idx, "").strip()
+            sp_note = f" (Konuşan: {sp})" if sp and sp != "???" else ""
+            if sp and sp != "???" and sp not in hint_names:
+                hint_names.append(sp)
+            blocks.append(f"[{local_idx}]{sp_note} KAYNAK: {orig_text}\n[{local_idx}] TASLAK: {draft}")
+
+        merged_fallbacks = list(dict.fromkeys(list(hint_names) + list(fallback_character_names or ())))
+        ctx_parts: List[str] = []
+        if self.glossary:
+            compact = self.glossary.get_compact_context(raw_joined, max_terms=max(30, min(50, len(raw_joined) // 90)))
+            if compact:
+                ctx_parts.append(compact)
+        voice_ctx = build_character_voice_context(raw_joined, max_characters=8, fallback_names=merged_fallbacks or None)
+        if voice_ctx:
+            ctx_parts.append(voice_ctx)
+        rel_ctx = build_character_relation_context(
+            list(dict.fromkeys(extract_mentioned_character_names(raw_joined, 8) + merged_fallbacks)),
+            max_pairs=6,
+        )
+        if rel_ctx:
+            ctx_parts.append(rel_ctx)
+
+        ctx_header = ("\n\n".join(ctx_parts) + "\n\n") if ctx_parts else ""
+        prompt = (
+            ctx_header
+            + "Aşağıdaki satırların TASLAK çevirilerini KAYNAK metne %100 sadık kalarak gözden geçir. "
+            "Yalnızca somut imla, çeviri, yabancı dil kalıntısı, devriklik veya karakter sesi kusurlarını düzelt; "
+            "zaten doğal ve doğru olan satırı birebir koru. Yalnızca [numara] nihai Türkçe satır döndür:\n\n"
+            + "\n\n".join(blocks)
+        )
+        try:
+            polish_mgr, polish_client = self._smart_pair_and_client()
+            key_cfg = await polish_mgr.get_next_async(
+                is_fallback=False, cancel_event=cancel_event, max_total_wait=20.0
+            )
+            response_text, polish_tokens = await self._call_gemini(
+                prompt,
+                self.POLISH_SYSTEM_INSTRUCTION,
+                key_cfg,
+                temperature=0.25,
+                cancel_event=cancel_event,
+                client=polish_client,
+                timeout=90.0,
+            )
+            parsed = self._parse_numbered_response(
+                response_text, len(chunk_items), expected_indices=list(range(1, len(chunk_items) + 1))
+            )
+            if not parsed:
+                return draft_results
+            per_tok, rem = divmod(polish_tokens, len(chunk_items))
+            polished_out: List[Tuple[int, TranslationResult]] = []
+            accepted_count = 0
+            for local_idx, (orig_idx, orig_text) in enumerate(chunk_items, start=1):
+                base_res = draft_by_orig[orig_idx]
+                revised_raw = parsed.get(local_idx, "")
+                chosen, ok = verify_polished_line(orig_text, base_res.translated, revised_raw, source_type)
+                if ok and chosen != base_res.translated:
+                    accepted_count += 1
+                polished_out.append((
+                    orig_idx,
+                    TranslationResult(
+                        original=base_res.original,
+                        translated=chosen,
+                        tokens_used=base_res.tokens_used + per_tok + (local_idx <= rem),
+                        duration=base_res.duration,
+                        model_used=base_res.model_used,
+                    ),
+                ))
+            if accepted_count > 0:
+                self._notify(f"[Üst Kalite]: {accepted_count}/{len(chunk_items)} satır edebi olarak iyileştirildi.")
+            return polished_out
+        except (TranslationCancelledError, APIBudgetError):
+            raise
+        except Exception as exc:
+            self.logger.debug(f"Seçici edebi cilalama atlandı (ilk çeviri korundu): {exc}")
+            return draft_results
+
+    async def retranslate_single_paragraph(
+        self,
+        original_text: str,
+        source_type: str = "syosetu",
+        *,
+        before_context: Optional[List[str]] = None,
+        after_context: Optional[List[str]] = None,
+        speaker_hint: str = "",
+        thinking_level_override: Optional[str] = None,
+        cancel_event: Optional[Event] = None,
+    ) -> TranslationResult:
+        """Retranslate a single paragraph with surrounding context using the smart model."""
+        cancel_event = combine_cancellation(self.default_cancel_event, cancel_event)
+        if cancel_event and cancel_event.is_set():
+            raise TranslationCancelledError(message="Paragraf yeniden çevirisi durduruldu")
+        orig_clean = (original_text or "").strip()
+        if not orig_clean:
+            raise TranslationError("EMPTY_PARAGRAPH", "Boş paragraf yeniden çevrilemez.")
+        if self._is_separator(orig_clean):
+            return TranslationResult(original=orig_clean, translated=orig_clean, model_used="none")
+
+        sys_inst = self._build_system_instruction(source_type)
+        processed = (
+            self.glossary.pre_process(orig_clean, safe_only=True)
+            if (self.glossary and source_type == "syosetu")
+            else orig_clean
+        )
+        ctx_block = self._build_dynamic_context_block(
+            orig_clean,
+            source_type,
+            fallback_character_names=[speaker_hint] if (speaker_hint and speaker_hint != "???") else None,
+            previous_context=list(before_context or ())[-2:],
+            include_speaker_hint_rule=bool(speaker_hint and speaker_hint != "???"),
+        )
+        after_block = ""
+        after_trimmed = [line.strip()[:260] for line in (after_context or ())[:2] if line and line.strip()]
+        if after_trimmed:
+            after_block = (
+                "SONRAKİ SATIRLAR (ÇEVİRME; yalnız bağlam için oku):\n"
+                + "\n".join(f"> {line}" for line in after_trimmed)
+                + "\n\n"
+            )
+        sp_prefix = f"(Konuşan: {speaker_hint.strip()}) " if speaker_hint and speaker_hint != "???" else ""
+        prompt = (
+            ctx_block
+            + after_block
+            + "Yalnızca aşağıdaki [1] numaralı satırı doğal ve sadık biçimde Türkçeye çevir:\n\n"
+            + f"[1] {sp_prefix}{processed}"
+        )
+        start_t = time.monotonic()
+        mgr, client = self._smart_pair_and_client()
+        max_attempts = min(6, max(4, len(mgr.model_configs)))
+        failed_models = set()
+        last_error: Optional[Exception] = None
+        for attempt in range(max_attempts):
+            if cancel_event and cancel_event.is_set():
+                raise TranslationCancelledError(message="Paragraf yeniden çevirisi durduruldu")
+            key_cfg = await mgr.get_next_async(
+                is_fallback=(attempt > 0), cancel_event=cancel_event,
+                exclude_models=failed_models, max_total_wait=30.0,
+            )
+            if key_cfg.model_name in failed_models:
+                failed_models.clear()
+            try:
+                resp_text, tokens = await self._call_gemini(
+                    prompt,
+                    sys_inst,
+                    key_cfg,
+                    temperature=min(0.55, 0.25 + attempt * 0.1),
+                    cancel_event=cancel_event,
+                    client=client,
+                    max_output_tokens=2048,
+                    timeout=30.0,
+                    thinking_level_override=thinking_level_override,
+                )
+                parsed = self._parse_numbered_response(resp_text, 1, expected_indices=[1])
+                cand = (parsed.get(1) or resp_text).strip()
+                if self.glossary and cand:
+                    cand = self.glossary.post_process(cand)
+                cand = normalize_turkish_punctuation(strip_prompt_artifacts(cand))
+                if is_untranslated_output(orig_clean, cand, source_type):
+                    raise EmptyResponseError("Paragraf boş veya çevrilmeden döndü.")
+                if attempt < 2 and find_translation_issue(orig_clean, cand, source_type) == "partial_english_leak":
+                    raise EmptyResponseError("Paragrafta İngilizce kalıntı tespit edildi.")
+                cand = sanitize_short_english_leaks(orig_clean, cand, source_type)
+                return TranslationResult(
+                    original=orig_clean,
+                    translated=cand,
+                    tokens_used=tokens,
+                    duration=time.monotonic() - start_t,
+                    model_used=key_cfg.model_name,
+                )
+            except (TranslationCancelledError, AllKeysExhaustedError, APIBudgetError):
+                raise
+            except (RateLimitError, APIPairUnavailableError) as exc:
+                last_error = exc
+                self.logger.warning("Tek paragraf yeniden çeviri denemesi başarısız (%s): %s", key_cfg.model_name, exc)
+                await self._sleep_Responsive(0.5, cancel_event)
+            except Exception as exc:
+                last_error = exc
+                self.logger.warning("Tek paragraf yeniden çeviri denemesi başarısız (%s): %s", key_cfg.model_name, exc)
+                if _is_overload(exc):
+                    await self._sleep_Responsive(_overload_switch_delay(exc, 1.0), cancel_event)
+                else:
+                    failed_models.add(key_cfg.model_name)
+                    await self._sleep_Responsive(min(retry_delay(attempt), 1.5), cancel_event)
+        raise TranslationError("PARAGRAPH_RETRANSLATE_FAILED", f"Paragraf yeniden çevrilemedi: {last_error}")
+
+    async def summarize_chapter_memory(
+        self,
+        original_paragraphs: List[str],
+        translated_paragraphs: List[str],
+        source_type: str = "syosetu",
+        cancel_event: Optional[Event] = None,
+    ) -> Tuple[str, List[str]]:
+        """Generate a compact 2-4 sentence chapter summary and key address/relationship notes."""
+        cancel_event = combine_cancellation(self.default_cancel_event, cancel_event)
+        if cancel_event and cancel_event.is_set():
+            return "", []
+        usable = [
+            p.strip() for p in (translated_paragraphs or [])
+            if p and p.strip() and p.strip() != "[MERGED]" and not self._is_separator(p)
+        ]
+        if len(usable) < 3:
+            return "", []
+        # Sample beginning, middle, and ending to stay tiny in tokens while covering the whole chapter.
+        if len(usable) > 24:
+            mid = len(usable) // 2
+            sample = usable[:8] + ["..."] + usable[mid - 4:mid + 4] + ["..."] + usable[-8:]
+        else:
+            sample = usable
+        excerpt = "\n".join(s[:220] for s in sample)[:4200]
+        sys_p = (
+            "Sen bir Re:Zero bölüm editörüsün. Verilen Türkçe bölüm kesitinden "
+            "sonraki bölümün çevirisinde tutarlılık sağlayacak çok kısa bir özet çıkar.\n"
+            "Çıktı YALNIZCA geçerli JSON olsun: "
+            '{"summary": "2-4 cümlelik olay özeti (en fazla 400 karakter)", '
+            '"relations": ["en fazla 4 kısa hitap/lakap/durum notu"]}'
+        )
+        payload = {
+            "systemInstruction": {"parts": [{"text": sys_p}]},
+            "contents": [{"role": "user", "parts": [{"text": excerpt}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 512,
+                "responseMimeType": "application/json",
+            },
+        }
+        fallback_payload = {
+            "contents": [{"role": "user", "parts": [{"text": f"{sys_p}\n\n{excerpt}"}]}],
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 512},
+        }
+        try:
+            smart_mgr, smart_client = self._smart_pair_and_client()
+            key_cfg = await smart_mgr.get_next_async(
+                is_fallback=False, cancel_event=cancel_event, max_total_wait=15.0
+            )
+            resp = await smart_client.generate(
+                key_cfg, payload, cancel_event=cancel_event, timeout=30.0,
+                fallback_payload=fallback_payload,
+            )
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", extract_text(resp), flags=re.IGNORECASE).strip()
+            data = json.loads(raw)
+            summary = str(data.get("summary") or "").strip()[:420]
+            rels_raw = data.get("relations")
+            rels = [str(r).strip()[:140] for r in rels_raw if str(r).strip()][:4] if isinstance(rels_raw, list) else []
+            self.last_chapter_summary = summary
+            self.last_chapter_relations = rels
+            return summary, rels
+        except (TranslationCancelledError, APIBudgetError):
+            raise
+        except Exception as exc:
+            self.logger.debug(f"Bölüm özeti çıkarımı atlandı: {exc}")
+            return "", []
+
     async def translate_batch(
         self,
         paragraphs: List[str],
@@ -952,6 +1393,11 @@ KURALLAR:
         on_chunk_done: Optional[Callable[[List[Tuple[int, TranslationResult]]], None]] = None,
         cancel_event: Optional[Event] = None,
         max_chars: Optional[int] = None,
+        *,
+        initial_context: Optional[List[str]] = None,
+        previous_chapter_summary: str = "",
+        speaker_hints: Optional[Dict[int, str]] = None,
+        polish_mode: bool = False,
     ) -> List[TranslationResult]:
         """Paragrafları gruplar (chunk) halinde çevirir ve her chunk sonunda anlık callback tetikler."""
         cancel_event = combine_cancellation(self.default_cancel_event, cancel_event)
@@ -966,6 +1412,7 @@ KURALLAR:
         chunks, separator_items = self._build_smart_chunks(
             paragraphs, chunk_size=eff_chunk_size, max_chars=eff_max_chars
         )
+        separator_indices = {idx for idx, _ in separator_items}
         completed_count = 0
         for idx, res in separator_items:
             final_results[idx] = res
@@ -978,23 +1425,55 @@ KURALLAR:
             if on_progress:
                 on_progress(completed_count, total, separator_items[-1][1])
 
-        prev_context: List[str] = []
+        prev_context: List[str] = [
+            line.strip() for line in (initial_context or []) if line and line.strip()
+        ][-4:]
+        active_scene_cast: List[str] = []
+        prev_chunk_last_idx: Optional[int] = None
 
         for chunk in chunks:
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError(message="Çeviri chunk sınırında durduruldu")
+            curr_first_idx = chunk[0][0]
+            # Reset rolling context and active scene cast across explicit scene breaks (* * *).
+            if prev_chunk_last_idx is not None:
+                if any(prev_chunk_last_idx < s_idx < curr_first_idx for s_idx in separator_indices):
+                    prev_context = []
+                    active_scene_cast = []
+            elif any(s_idx < curr_first_idx for s_idx in separator_indices) and not initial_context:
+                prev_context = []
+                active_scene_cast = []
+
             chunk_results = await self._translate_chunk(
                 chunk,
                 source_type,
                 cancel_event=cancel_event,
                 previous_context=prev_context,
+                fallback_character_names=active_scene_cast or None,
+                previous_chapter_summary=previous_chapter_summary,
+                speaker_hints=speaker_hints,
             )
+            had_qa_retry = bool(self._last_chunk_had_qa_retry)
+            if polish_mode and self._should_polish_chunk(chunk, had_qa_retry):
+                chunk_results = await self._polish_chunk(
+                    chunk,
+                    chunk_results,
+                    source_type,
+                    fallback_character_names=active_scene_cast or None,
+                    speaker_hints=speaker_hints,
+                    cancel_event=cancel_event,
+                )
             if on_chunk_done:
                 on_chunk_done(chunk_results)
             for orig_idx, res in chunk_results:
                 final_results[orig_idx] = res
                 completed_count += 1
-            prev_context = [res.translated for _, res in chunk_results[-3:] if res.translated.strip()]
+            prev_context = [res.translated for _, res in chunk_results[-4:] if res.translated.strip()]
+            chunk_raw_text = "\n".join(text for _, text in chunk)
+            new_names = extract_mentioned_character_names(chunk_raw_text, max_characters=4)
+            if new_names:
+                active_scene_cast = list(dict.fromkeys(new_names + active_scene_cast))[:4]
+            prev_chunk_last_idx = chunk[-1][0]
             if chunk_results and on_progress:
                 on_progress(completed_count, total, chunk_results[-1][1])
 
@@ -1088,6 +1567,8 @@ KURALLAR:
         if cancel_event and cancel_event.is_set():
             return []
 
+        self.last_chapter_summary = ""
+        self.last_chapter_relations = []
         candidates = self._mine_frequent_unknown_candidates(
             original_paragraphs, source_type=source_type, min_freq=2, max_candidates=20
         )
@@ -1110,6 +1591,8 @@ KURALLAR:
             f"Aday Terimler ({source_type.upper()}): {json.dumps(contextual_candidates, ensure_ascii=False)}\n\n"
             "Her Aday İçin Bölümden Örnek Bağlamlar:\n"
             + "\n".join(context_blocks)
+            + "\n\nAyrıca aynı JSON nesnesine isteğe bağlı \"summary\" (2-4 cümlelik Türkçe bölüm özeti, max 400 karakter) "
+            "ve \"relations\" (en fazla 4 kısa karakter hitap/lakap notu) alanlarını da ekle."
         )
 
         payload = {
@@ -1136,6 +1619,20 @@ KURALLAR:
                 fallback_payload=fallback_payload,
             )
             raw_json = extract_text(resp)
+            try:
+                cleaned_j = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.IGNORECASE).strip()
+                parsed_obj = json.loads(cleaned_j)
+                if isinstance(parsed_obj, dict):
+                    s_txt = str(parsed_obj.get("summary") or "").strip()[:420]
+                    if s_txt:
+                        self.last_chapter_summary = s_txt
+                    r_raw = parsed_obj.get("relations")
+                    if isinstance(r_raw, list):
+                        self.last_chapter_relations = [
+                            str(x).strip()[:140] for x in r_raw if str(x).strip()
+                        ][:4]
+            except Exception:
+                pass
             allowed_set = {c.lower() for c in contextual_candidates}
             verified_pairs = self._parse_auto_glossary_entries(raw_json, allowed_set)
 
