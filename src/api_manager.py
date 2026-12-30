@@ -298,11 +298,11 @@ class APIKeyManager:
 
     def _use_per_key_pacing(self, pair_rpm: Optional[int]) -> bool:
         return self.budget is not None and (
-            len(self.slots) > 1 or self.provider != "gemini"
+            pair_rpm is not None or len(self.slots) > 1 or self.provider != "gemini"
         )
 
     def _provider_key_delay(self) -> float:
-        default_delay = 1.5 if self.provider == "gemini" else 0.3
+        default_delay = 0.5 if self.provider == "gemini" else 0.3
         if self.budget is not None:
             try:
                 policy_delay = float(self.budget.initial_policy.get("delay", default_delay))
@@ -310,6 +310,8 @@ class APIKeyManager:
             except (TypeError, ValueError, AttributeError):
                 pass
         return default_delay
+
+    LONG_RPM_WAIT_SWITCH_SECONDS = 12.0
 
     def _raise_exhausted(self):
         category, message, cooldown_s = self.diagnose_exhaustion()
@@ -392,54 +394,94 @@ class APIKeyManager:
                     candidates = preferred
 
             selected = candidates[0]
-            if self.rotate_keys and len(self.slots) > 1:
-                top_priority = candidates[0].priority_index
-                same_tier = [c for c in candidates if c.priority_index == top_priority]
-                if len(same_tier) > 1:
-                    model_name = same_tier[0].model_name
-                    cursor = self._model_key_cursor.get(model_name, 0) % len(self.slots)
-                    pool_entries: List[Tuple[ModelConfig, bool, float, int]] = []
-                    if self.budget is not None:
-                        snaps = self.budget.selection_snapshot(
-                            [
-                                (
-                                    c.key,
-                                    c.model_name,
-                                    c.slot.daily_limit,
-                                    c.daily_limit,
-                                    self._resolve_pair_rpm(c.model_name),
-                                )
-                                for c in same_tier
-                            ],
-                            per_key_pacing=self._use_per_key_pacing(self._resolve_pair_rpm(model_name)),
-                            key_delay=self._provider_key_delay(),
-                        )
-                        ready_entries = []
-                        waits = []
-                        for c, snap in zip(same_tier, snaps):
-                            w = max(float(snap["pair_rpm_wait"]), float(snap["key_delay_wait"]))
-                            waits.append(w)
-                            if w <= 0.0:
+            top_priority = candidates[0].priority_index
+            same_tier = [c for c in candidates if c.priority_index == top_priority]
+            top_model_name = same_tier[0].model_name
+
+            if self.budget is not None:
+                from .model_discovery import is_smart_model
+
+                key_delay = self._provider_key_delay()
+                top_pair_rpm = self._resolve_pair_rpm(top_model_name)
+                top_snaps = self.budget.selection_snapshot(
+                    [
+                        (c.key, c.model_name, c.slot.daily_limit, c.daily_limit, top_pair_rpm)
+                        for c in same_tier
+                    ],
+                    per_key_pacing=self._use_per_key_pacing(top_pair_rpm),
+                    key_delay=key_delay,
+                )
+                cursor = self._model_key_cursor.get(top_model_name, 0) % max(1, len(self.slots))
+                ready_entries: List[Tuple[ModelConfig, bool, float, int]] = []
+                waits: List[float] = []
+                for c, snap in zip(same_tier, top_snaps):
+                    w = max(float(snap["pair_rpm_wait"]), float(snap["key_delay_wait"]))
+                    waits.append(w)
+                    if w <= 0.0:
+                        idx = self._slot_indices.get(id(c.slot), 0)
+                        ratio = float(snap["daily_used"]) / max(1, int(snap["daily_limit"]))
+                        ready_entries.append((c, bool(snap["half_open"]), ratio, (idx - cursor) % max(1, len(self.slots))))
+                if ready_entries:
+                    if self.rotate_keys and len(same_tier) > 1:
+                        ready_entries.sort(key=lambda item: (item[1], item[2], item[3]))
+                    selected = ready_entries[0][0]
+                else:
+                    min_idx = min(range(len(same_tier)), key=lambda i: waits[i])
+                    selected = same_tier[min_idx]
+                    min_wait = waits[min_idx]
+                    # Uzun RPM beklemesinde (>12s) kalite sinifini koruyarak (zeki->zeki, lite->lite)
+                    # aninda hazir baska bir modele gec; kisa beklemede en ust modelde kal.
+                    if min_wait > self.LONG_RPM_WAIT_SWITCH_SECONDS:
+                        top_is_smart = is_smart_model(top_model_name)
+                        other_same_class = [
+                            c for c in candidates
+                            if c.priority_index != top_priority
+                            and is_smart_model(c.model_name) == top_is_smart
+                        ]
+                        if other_same_class:
+                            other_snaps = self.budget.selection_snapshot(
+                                [
+                                    (
+                                        c.key,
+                                        c.model_name,
+                                        c.slot.daily_limit,
+                                        c.daily_limit,
+                                        self._resolve_pair_rpm(c.model_name),
+                                    )
+                                    for c in other_same_class
+                                ],
+                                per_key_pacing=True,
+                                key_delay=key_delay,
+                            )
+                            # Grup bazli en yuksek oncelikli hazir modeli sec
+                            best_ready_prio = None
+                            alt_pool: List[Tuple[ModelConfig, bool, float, int]] = []
+                            for c, snap in zip(other_same_class, other_snaps):
+                                w = max(float(snap["pair_rpm_wait"]), float(snap["key_delay_wait"]))
+                                if w > 0.0:
+                                    continue
+                                if best_ready_prio is None:
+                                    best_ready_prio = c.priority_index
+                                elif c.priority_index != best_ready_prio:
+                                    break
+                                alt_cursor = self._model_key_cursor.get(c.model_name, 0) % max(1, len(self.slots))
                                 idx = self._slot_indices.get(id(c.slot), 0)
                                 ratio = float(snap["daily_used"]) / max(1, int(snap["daily_limit"]))
-                                ready_entries.append((c, bool(snap["half_open"]), ratio, (idx - cursor) % len(self.slots)))
-                        if ready_entries:
-                            pool_entries = ready_entries
-                        else:
-                            # Tüm anahtarlar bu modelin RPM/delay penceresindeyse 2. modele düşme;
-                            # en erken açılacak anahtarı bekle.
-                            min_idx = min(range(len(same_tier)), key=lambda i: waits[i])
-                            selected = same_tier[min_idx]
-                    else:
-                        for c in same_tier:
-                            c.slot._check_day_reset()
-                            idx = self._slot_indices.get(id(c.slot), 0)
-                            ratio = float(c.slot.daily_requests) / max(1, int(c.slot.daily_limit))
-                            pool_entries.append((c, False, ratio, (idx - cursor) % len(self.slots)))
-
-                    if pool_entries:
-                        pool_entries.sort(key=lambda item: (item[1], item[2], item[3]))
-                        selected = pool_entries[0][0]
+                                alt_pool.append((c, bool(snap["half_open"]), ratio, (idx - alt_cursor) % max(1, len(self.slots))))
+                            if alt_pool:
+                                if self.rotate_keys and len(alt_pool) > 1:
+                                    alt_pool.sort(key=lambda item: (item[1], item[2], item[3]))
+                                selected = alt_pool[0][0]
+            elif self.rotate_keys and len(self.slots) > 1 and len(same_tier) > 1:
+                cursor = self._model_key_cursor.get(top_model_name, 0) % len(self.slots)
+                pool_entries: List[Tuple[ModelConfig, bool, float, int]] = []
+                for c in same_tier:
+                    c.slot._check_day_reset()
+                    idx = self._slot_indices.get(id(c.slot), 0)
+                    ratio = float(c.slot.daily_requests) / max(1, int(c.slot.daily_limit))
+                    pool_entries.append((c, False, ratio, (idx - cursor) % len(self.slots)))
+                pool_entries.sort(key=lambda item: (item[1], item[2], item[3]))
+                selected = pool_entries[0][0]
 
             self._current = selected
             return self._current
@@ -608,9 +650,9 @@ class APIKeyManager:
                 config.slot.total_tokens += tokens
                 config.slot.unknown_usage_requests -= 1
 
-    def record_failure(self, config: ModelConfig, attempt_id=None):
+    def record_failure(self, config: ModelConfig, attempt_id=None, *, refund_rpm: bool = False):
         if self.budget is not None:
-            self.budget.finish(attempt_id, failed=True)
+            self.budget.finish(attempt_id, failed=True, refund_rpm=refund_rpm)
         with self._usage_lock:
             config.slot.failed_requests += 1
 

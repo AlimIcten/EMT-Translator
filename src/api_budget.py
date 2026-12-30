@@ -267,15 +267,14 @@ class APIBudget:
                         pair_rpm_wait = max(0.0, 60.0 - (now - win[-pair_rpm]))
 
                 key_delay_wait = 0.0
-                last_used = None
-                if k_entry and k_entry.get("last") is not None:
-                    last_used = float(k_entry["last"])
-                    if per_key_pacing and eff_delay > 0:
-                        elapsed = now - last_used
-                        if elapsed < 0:
-                            key_delay_wait = eff_delay
-                        elif elapsed < eff_delay:
-                            key_delay_wait = eff_delay - elapsed
+                last_used = float(k_entry["last"]) if (k_entry and k_entry.get("last") is not None) else None
+                pair_last = float(p_entry["last"]) if (p_entry and p_entry.get("last") is not None) else None
+                if per_key_pacing and eff_delay > 0 and pair_last is not None:
+                    elapsed = now - pair_last
+                    if elapsed < 0:
+                        key_delay_wait = eff_delay
+                    elif elapsed < eff_delay:
+                        key_delay_wait = eff_delay - elapsed
 
                 k_reason = str(k_entry.get("reason") or "") if k_entry else ""
                 p_reason = str(p_entry.get("reason") or "") if p_entry else ""
@@ -329,11 +328,11 @@ class APIBudget:
                 eff_delay = (
                     max(0.0, float(key_delay))
                     if key_delay is not None
-                    else min(float(policy["delay"]), 1.5)
+                    else min(float(policy["delay"]), 0.5)
                 )
-                key_last = key_entry.get("last")
-                if eff_delay > 0 and key_last is not None:
-                    elapsed = now - key_last
+                pair_last = pair_entry.get("last")
+                if eff_delay > 0 and pair_last is not None:
+                    elapsed = now - pair_last
                     if elapsed < 0:
                         wait = max(wait, eff_delay)
                     elif elapsed < eff_delay:
@@ -359,6 +358,7 @@ class APIBudget:
                     entry["half_open"] = True
             if per_key_pacing:
                 key_entry["last"] = now
+                pair_entry["last"] = now
             pair_entry["window"].append(now)
             data["last"] = now
             data["window"].append(now)
@@ -369,8 +369,22 @@ class APIBudget:
             data["pending"][attempt] = {"key": key_id, "pair": pair_id, "at": now}
             return attempt, 0.0, False
 
-    def finish(self, attempt_id, tokens=None, *, failed=False):
-        """Idempotent accounting. A crash leaves a counted, unknown attempt."""
+    @staticmethod
+    def _pop_window_timestamp(window: list, target: float) -> bool:
+        for idx in range(len(window) - 1, -1, -1):
+            if abs(float(window[idx]) - target) < 1e-6:
+                window.pop(idx)
+                return True
+        return False
+
+    def finish(self, attempt_id, tokens=None, *, failed=False, refund_rpm: bool = False):
+        """Idempotent accounting. A crash leaves a counted, unknown attempt.
+
+        When ``failed=True`` and ``refund_rpm=True`` (used for 5xx/transport
+        failures, never for 429), the attempt's timestamp is removed from the
+        60-second sliding RPM window so transient server/network errors do not
+        burn healthy RPM slots.
+        """
         if tokens is not None and (type(tokens) is not int or tokens < 0):
             raise ValueError("invalid token count")
         with self._transaction() as data:
@@ -393,6 +407,24 @@ class APIBudget:
                     entry.pop("half_open", None)
                     if entry["until"] <= now and not entry["disabled"]:
                         entry.pop("reason", None)
+            if failed and refund_rpm:
+                at = attempt.get("at")
+                if at is not None:
+                    at_f = float(at)
+                    pair_entry = data["pairs"].get(attempt["pair"])
+                    if pair_entry is not None:
+                        p_win = pair_entry.get("window")
+                        if isinstance(p_win, list):
+                            self._pop_window_timestamp(p_win, at_f)
+                        p_last = pair_entry.get("last")
+                        if p_last is not None and abs(float(p_last) - at_f) < 1e-6:
+                            if p_win:
+                                pair_entry["last"] = p_win[-1]
+                            else:
+                                pair_entry.pop("last", None)
+                    g_win = data.get("window")
+                    if isinstance(g_win, list):
+                        self._pop_window_timestamp(g_win, at_f)
 
     def block(self, key, model, *, seconds=0, disabled=False, whole_key=False, reason: str = ""):
         key_id, pair_id = self.identifiers(key, model)

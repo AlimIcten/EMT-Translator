@@ -63,6 +63,7 @@ class RateLimiterTests(unittest.TestCase):
     def cfg(self, rpm=2, delay=0):
         return config.Config(
             api_keys=[config.APIKeyEntry('offline-fixture', ['fixture-model'])],
+            models=['fixture-model'],
             rate_limit=config.RateLimitConfig(rpm=rpm, delay_between_requests=delay),
             glossary=config.GlossaryConfig(enabled=False),
         )

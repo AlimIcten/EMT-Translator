@@ -54,9 +54,30 @@ _TIER_WEIGHTS = (
     ("flash", 68),
 )
 
+# Gemini 4 element-named models that may omit the generation digit in their official API ID (e.g. gemini-helium)
+_ELEMENT_GENERATION_MAJOR = {
+    "helium": 4,
+    "hydrogen": 4,
+    "neon": 4,
+    "carbon": 4,
+    "argon": 4,
+}
+
+# Legacy alias normalization (e.g. saved configs that still reference gemini-4-helium)
+_LEGACY_GEMINI_MODEL_ALIASES = {
+    "gemini-4-helium": "gemini-helium",
+}
+
+
+def normalize_gemini_model_name(model_name: str) -> str:
+    cleaned = str(model_name or "").strip()
+    if not cleaned:
+        return ""
+    return _LEGACY_GEMINI_MODEL_ALIASES.get(cleaned.lower(), cleaned)
+
 
 def default_model_rpm(model_name: str) -> Optional[int]:
-    """Return conservative per-(key, model) RPM cap, or None for synthetic non-Gemini names."""
+    """Return exact AI Studio Free-Tier per-(key, model) RPM cap, or None for synthetic non-Gemini names."""
     name = (model_name or "").strip().lower()
     if not name.startswith("gemini-"):
         return None
@@ -89,23 +110,37 @@ def _validate_gemini_url(url: str) -> str:
     return url
 
 
+def _matches_element_model(name: str) -> Optional[int]:
+    for token, major in _ELEMENT_GENERATION_MAJOR.items():
+        if name == f"gemini-{token}" or name.startswith(f"gemini-{token}-"):
+            return major
+    return None
+
+
 def is_translation_candidate_model(model_name: str) -> bool:
     name = (model_name or "").strip().lower()
     if not name.startswith("gemini-"):
         return False
     if any(bad in name for bad in _EXCLUDED_SUBSTRINGS):
         return False
-    if not re.search(r"gemini-\d", name):
+    # Exclude legacy Gemini 2.x Flash-Lite models from auto-discovery
+    if re.search(r"gemini-2(?:\.\d+)?-.*lite", name):
+        return False
+    if not re.search(r"gemini-\d", name) and _matches_element_model(name) is None:
         return False
     return True
 
 
-def score_gemini_model(model_name: str) -> Tuple[int, int, int, str]:
-    """Return sortable tuple (version_score, tier_weight, stability, name) — higher is newer & smarter."""
+def score_gemini_model(model_name: str) -> Tuple[int, int, int, int, str]:
+    """Return sortable tuple (non_lite, version_score, tier_weight, stability, name) — higher is newer & smarter."""
     name = (model_name or "").strip().lower()
     m = re.search(r"gemini-(\d+)(?:\.(\d+))?", name)
-    major = int(m.group(1)) if m else 0
-    minor = int(m.group(2)) if (m and m.group(2) is not None) else 0
+    if m:
+        major = int(m.group(1))
+        minor = int(m.group(2)) if m.group(2) is not None else 0
+    else:
+        major = _matches_element_model(name) or 0
+        minor = 0
     version_score = major * 100 + minor * 10
 
     tier_weight = 60
@@ -114,8 +149,9 @@ def score_gemini_model(model_name: str) -> Tuple[int, int, int, str]:
             tier_weight = weight
             break
 
+    non_lite = 0 if "lite" in name else 1
     stability = 0 if "preview" in name else 1
-    return (version_score, tier_weight, stability, name)
+    return (non_lite, version_score, tier_weight, stability, name)
 
 
 def classify_model_tier(model_name: str) -> str:
@@ -142,7 +178,7 @@ def sort_models_for_mode(models: Sequence[str], mode: str) -> List[str]:
         tier_order = {"lite": 0, "balanced": 1, "smart": 2}
         return sorted(
             deduped,
-            key=lambda m: (tier_order.get(classify_model_tier(m), 1), tuple(-x if isinstance(x, int) else x for x in score_gemini_model(m)[:3]), m),
+            key=lambda m: (tier_order.get(classify_model_tier(m), 1), tuple(-x if isinstance(x, int) else x for x in score_gemini_model(m)[:4]), m),
         )
     # Default: quality (smartest & newest first, lite at bottom as fallback)
     return sorted(deduped, key=score_gemini_model, reverse=True)

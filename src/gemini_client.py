@@ -390,7 +390,10 @@ class GeminiClient:
                 except APIBudgetError:
                     raise
                 except Exception as exc:
-                    self.api_manager.record_failure(key_config, attempt_id)
+                    refund = _should_refund_rpm(exc)
+                    self.api_manager.record_failure(key_config, attempt_id, refund_rpm=refund)
+                    if refund:
+                        self.rate_limiter.refund_dispatch(pair_key=pair_key)
                     if isinstance(exc, APIHTTPError):
                         if exc.status_code == 400 and not exc.invalid_key and variant == 0 and oa_fallback is not None:
                             cur_payload = oa_fallback
@@ -429,7 +432,10 @@ class GeminiClient:
             except APIBudgetError:
                 raise
             except Exception as exc:
-                self.api_manager.record_failure(key_config, attempt_id)
+                refund = _should_refund_rpm(exc)
+                self.api_manager.record_failure(key_config, attempt_id, refund_rpm=refund)
+                if refund:
+                    self.rate_limiter.refund_dispatch(pair_key=pair_key)
                 if isinstance(exc, APIHTTPError):
                     if (exc.status_code == 400 and not exc.invalid_key and variant == 0
                             and fallback_payload is not None):
@@ -443,6 +449,13 @@ class GeminiClient:
             if cancel_event and cancel_event.is_set():
                 raise TranslationCancelledError()
             return data
+
+
+def _should_refund_rpm(exc: Exception) -> bool:
+    """Return True for transient 5xx/408/network failures that should not burn an RPM slot."""
+    if isinstance(exc, APIHTTPError):
+        return exc.status_code == 408 or (500 <= exc.status_code < 600)
+    return isinstance(exc, (APITransportError, TimeoutError, OSError))
 
 
 def retry_delay(attempt):

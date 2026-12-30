@@ -19,12 +19,16 @@ from src.model_discovery import (
 class ModelDiscoveryTests(unittest.TestCase):
     def test_candidate_filter_and_tier_classification(self):
         self.assertTrue(is_translation_candidate_model("gemini-4-hydrogen"))
+        self.assertTrue(is_translation_candidate_model("gemini-helium"))
         self.assertTrue(is_translation_candidate_model("gemini-3.5-flash-lite"))
+        self.assertTrue(is_translation_candidate_model("gemini-3-flash-preview"))
+        self.assertFalse(is_translation_candidate_model("gemini-2.5-flash-lite"))
+        self.assertFalse(is_translation_candidate_model("gemini-2.0-flash-lite"))
         self.assertFalse(is_translation_candidate_model("gemini-2.5-tts"))
         self.assertFalse(is_translation_candidate_model("gemini-image-preview"))
         self.assertFalse(is_translation_candidate_model("gemini-embedding-001"))
-        self.assertFalse(is_translation_candidate_model("gemini-helium"))
 
+        self.assertEqual(classify_model_tier("gemini-helium"), "smart")
         self.assertEqual(classify_model_tier("gemini-4-hydrogen"), "smart")
         self.assertEqual(classify_model_tier("gemini-2.5-pro"), "smart")
         self.assertEqual(classify_model_tier("gemini-3.8-flash"), "balanced")
@@ -34,20 +38,48 @@ class ModelDiscoveryTests(unittest.TestCase):
         raw = [
             "gemini-3.5-flash-lite",
             "gemini-3.8-flash",
+            "gemini-3-flash-preview",
             "gemini-4-hydrogen",
             "gemini-3.1-flash-lite",
-            "gemini-4-helium",
+            "gemini-helium",
         ]
         q_list = sort_models_for_mode(raw, "quality")
-        self.assertEqual(q_list[0], "gemini-4-helium")
+        self.assertEqual(q_list[0], "gemini-helium")
         self.assertEqual(q_list[1], "gemini-4-hydrogen")
-        self.assertTrue(q_list[-1].endswith("lite"))
+        self.assertEqual(q_list[2], "gemini-3.8-flash")
+        self.assertEqual(q_list[3], "gemini-3-flash-preview")
+        self.assertEqual(q_list[4:], ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
 
         quota_list = sort_models_for_mode(raw, "quota")
         self.assertEqual(quota_list[:2], ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
         self.assertEqual(quota_list[-1], "gemini-4-hydrogen")
 
         self.assertEqual(sort_models_for_mode(raw, "custom"), raw)
+
+    def test_default_models_match_verified_free_tier_without_legacy_25_lite(self):
+        from src.config import ConfigManager, DEFAULT_GEMINI_MODELS, USER_MODELS_FILENAME
+        self.assertEqual(DEFAULT_GEMINI_MODELS[0], "gemini-helium")
+        self.assertIn("gemini-3-flash-preview", DEFAULT_GEMINI_MODELS)
+        self.assertNotIn("gemini-4-helium", DEFAULT_GEMINI_MODELS)
+        self.assertNotIn("gemini-3.7-flash", DEFAULT_GEMINI_MODELS)
+        self.assertNotIn("gemini-3.5-flash", DEFAULT_GEMINI_MODELS)
+        self.assertNotIn("gemini-2.5-flash-lite", DEFAULT_GEMINI_MODELS)
+
+        # Saved legacy gemini-4-helium automatically normalizes to gemini-helium on load
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / USER_MODELS_FILENAME).write_text(
+                json.dumps(["gemini-4-helium", "gemini-4-hydrogen", "gemini-helium"]),
+                encoding="utf-8",
+            )
+            cm = ConfigManager(
+                paths=(root, root, root, root, root),
+                environment={},
+                settings_loader=lambda: {},
+                platform_name="linux",
+            )
+            cfg = cm.load()
+            self.assertEqual(cfg.models, ["gemini-helium", "gemini-4-hydrogen"])
 
     def test_select_smart_models_never_returns_lite(self):
         smarts = select_smart_models(["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
@@ -199,7 +231,12 @@ class MultiKeyRotationTests(unittest.TestCase):
             # Consume keyB's 5 RPM window as well
             for _ in range(5):
                 self.assertIsNotNone(asyncio.run(mgr.acquire_usage(picked)))
-            # When both keys hit their 5-RPM window, stay on gemini-4-helium (do NOT drop to hydrogen yet)
+            # When both keys hit their 5-RPM window with long wait (~60s > 12s) and a
+            # comparable smart model (gemini-4-hydrogen) is immediately ready, switch to avoid stalling.
+            switched = mgr.get_next()
+            self.assertEqual(switched.model_name, "gemini-4-hydrogen")
+            # Advance 50s so remaining wait on helium is 10s (<= 12s): stays on helium to protect top quality!
+            now["t"] += 50.0
             still_helium = mgr.get_next()
             self.assertEqual(still_helium.model_name, "gemini-4-helium")
 
@@ -219,6 +256,104 @@ class MultiKeyRotationTests(unittest.TestCase):
             fallback = mgr.get_next()
             self.assertEqual(fallback.model_name, "gemini-4-hydrogen")
             self.assertEqual(fallback.key, "keyA")
+
+    def test_single_key_gemini_bypasses_global_rpm_and_cross_model_delay(self):
+        import asyncio
+        from src.api_budget import APIBudget
+
+        now = {"t": 1793059200.0}
+        with tempfile.TemporaryDirectory() as tmp:
+            # Tight legacy global policy (12 RPM, 2.0s delay) must NOT throttle single-key Gemini!
+            budget = APIBudget(Path(tmp), rpm=12, min_delay=2.0, clock=lambda: now["t"])
+            mgr = APIKeyManager(
+                [APIKeySlot("singleKey", ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])],
+                budget=budget,
+            )
+            lite35 = mgr.get_next()
+            self.assertEqual(lite35.model_name, "gemini-3.5-flash-lite")
+            # 15 requests spaced by 0.6s (total 8.4s < 60s) must all succeed without hitting global 12 RPM!
+            for i in range(15):
+                att = asyncio.run(mgr.acquire_usage(lite35))
+                self.assertIsNotNone(att, f"request {i + 1}/15 unexpectedly blocked")
+                now["t"] += 0.6
+            # 16th request on 3.5-flash-lite has > 50s RPM wait -> switches immediately (0s!) to 3.1-flash-lite
+            nxt = mgr.get_next()
+            self.assertEqual(nxt.model_name, "gemini-3.1-flash-lite")
+            att2 = asyncio.run(mgr.acquire_usage(nxt))
+            self.assertIsNotNone(att2)
+
+    def test_long_rpm_wait_never_downgrades_smart_model_to_lite(self):
+        import asyncio
+        from src.api_budget import APIBudget
+
+        now = {"t": 1793059200.0}
+        with tempfile.TemporaryDirectory() as tmp:
+            budget = APIBudget(Path(tmp), rpm=12, min_delay=0.0, clock=lambda: now["t"])
+            mgr = APIKeyManager(
+                [APIKeySlot("k1", ["gemini-helium", "gemini-3.5-flash-lite"])],
+                budget=budget,
+            )
+            helium = mgr.get_next()
+            for _ in range(5):
+                self.assertIsNotNone(asyncio.run(mgr.acquire_usage(helium)))
+            # Even though wait is 60s > 12s, only lite is below helium -> must stay on helium!
+            self.assertEqual(mgr.get_next().model_name, "gemini-helium")
+
+    def test_5xx_and_transport_failures_refund_rpm_window_but_429_does_not(self):
+        import asyncio
+        from src.api_budget import APIBudget
+        from src.exceptions import APIHTTPError, APITransportError, RateLimitError
+        from src.gemini_client import GeminiClient
+        from src.rate_limiter import RateLimiter
+
+        now = {"t": 1793059200.0}
+        with tempfile.TemporaryDirectory() as tmp:
+            budget = APIBudget(Path(tmp), rpm=12, min_delay=0.0, clock=lambda: now["t"])
+            mgr = APIKeyManager([APIKeySlot("k1", ["gemini-helium"])], budget=budget)
+            limiter = RateLimiter(rpm=12, min_delay=0.0)
+
+            # 3 rapid 503s + 2 transport errors via budget directly must refund RPM window slots
+            for _ in range(3):
+                att, wait, _ = budget.reserve("k1", "gemini-helium", pair_rpm=5, per_key_pacing=True, key_delay=0.0)
+                self.assertIsNotNone(att)
+                budget.finish(att, failed=True, refund_rpm=True)
+                # Idempotent second finish must not pop another timestamp
+                budget.finish(att, failed=True, refund_rpm=True)
+
+            # Still all 5 RPM slots available!
+            for i in range(5):
+                att, wait, _ = budget.reserve("k1", "gemini-helium", pair_rpm=5, per_key_pacing=True, key_delay=0.0)
+                self.assertIsNotNone(att, f"healthy slot {i + 1}/5 was consumed by refunded 503s")
+                budget.finish(att, 10)
+
+            # Now test via GeminiClient: 503 refunds, transport error refunds, 429 does NOT refund
+            now["t"] += 61.0
+            mode = {"exc": APIHTTPError(503, reason="OVERLOADED")}
+
+            def fake_post(url, params, payload, timeout=90.0):
+                if mode["exc"] is not None:
+                    raise mode["exc"]
+                return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}], "usageMetadata": {"totalTokenCount": 5}}
+
+            client = GeminiClient(mgr, limiter, post=fake_post)
+            pair = mgr.get_next()
+            with self.assertRaises(APIHTTPError):
+                asyncio.run(client.generate(pair, {}))
+            self.assertEqual(budget.pair_rpm_waits([("k1", "gemini-helium", 1)]), [0.0])
+
+            # Clear 503 cooldown and verify transport error also refunds
+            budget.reenable([("k1", "gemini-helium")], clear_cooldowns=True)
+            mgr._refresh_cooldowns()
+            mode["exc"] = APITransportError(timed_out=True)
+            with self.assertRaises(APITransportError):
+                asyncio.run(client.generate(pair, {}))
+            self.assertEqual(budget.pair_rpm_waits([("k1", "gemini-helium", 1)]), [0.0])
+
+            # 429 MUST keep the slot consumed (never refund rate limits)
+            mode["exc"] = APIHTTPError(429, reason="RATE_LIMITED")
+            with self.assertRaises(RateLimitError):
+                asyncio.run(client.generate(pair, {}))
+            self.assertGreater(budget.pair_rpm_waits([("k1", "gemini-helium", 1)])[0], 50.0)
 
     def test_daily_quota_429_parsed_from_json_and_fast_switch_flag(self):
         from unittest.mock import patch

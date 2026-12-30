@@ -168,8 +168,8 @@ def normalize_settings(value):
         'custom_api_base_url': _optional_base_url,
         'translation_thinking_level': _choice_value({'off', 'minimal', 'low', 'high', 'default'}),
         'speaker_thinking_level': _choice_value({'off', 'minimal', 'low', 'high', 'default'}),
-        'translation_batch_chars': lambda value, name: integer_value(value, name, minimum=1500, maximum=10000),
-        'translation_chunk_size': lambda value, name: integer_value(value, name, minimum=6, maximum=35),
+        'translation_batch_chars': lambda value, name: integer_value(value, name, minimum=1500, maximum=14000),
+        'translation_chunk_size': lambda value, name: integer_value(value, name, minimum=6, maximum=45),
         'speaker_window_size': lambda value, name: integer_value(value, name, minimum=30, maximum=120),
     }
     for key, validate in validators.items():

@@ -187,7 +187,7 @@ class MultiProviderTests(unittest.TestCase):
             self.assertTrue(back["ok"])
             self.assertEqual(back["ai_provider"], "gemini")
             self.assertEqual(len(back["api_keys"]), 1)
-            self.assertIn("gemini-4-helium", back["models"])
+            self.assertIn("gemini-helium", back["models"])
 
 
 if __name__ == "__main__":

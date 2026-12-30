@@ -1843,7 +1843,7 @@ class EMTViewModel(
     }
 
     fun setTranslationBatchChars(chars: Int) {
-        val clamped = ((chars + 250) / 500 * 500).coerceIn(1500, 10000)
+        val clamped = ((chars + 250) / 500 * 500).coerceIn(1500, 14000)
         settings = settings.copy(translationBatchChars = clamped)
         viewModelScope.launch {
             bridge.saveSetting("translation_batch_chars", clamped.toString())
@@ -1851,7 +1851,7 @@ class EMTViewModel(
     }
 
     fun setTranslationChunkSize(size: Int) {
-        val clamped = size.coerceIn(6, 35)
+        val clamped = size.coerceIn(6, 45)
         settings = settings.copy(translationChunkSize = clamped)
         viewModelScope.launch {
             bridge.saveSetting("translation_chunk_size", clamped.toString())
@@ -1870,15 +1870,15 @@ class EMTViewModel(
         settings = settings.copy(
             translationThinkingLevel = "low",
             speakerThinkingLevel = "low",
-            translationBatchChars = 5000,
-            translationChunkSize = 18,
+            translationBatchChars = 8500,
+            translationChunkSize = 28,
             speakerWindowSize = 80,
         )
         viewModelScope.launch {
             bridge.saveSetting("translation_thinking_level", JSONObject.quote("low"))
             bridge.saveSetting("speaker_thinking_level", JSONObject.quote("low"))
-            bridge.saveSetting("translation_batch_chars", "5000")
-            bridge.saveSetting("translation_chunk_size", "18")
+            bridge.saveSetting("translation_batch_chars", "8500")
+            bridge.saveSetting("translation_chunk_size", "28")
             bridge.saveSetting("speaker_window_size", "80")
             emitToast("Çeviri ve performans ayarları sıfırlandı")
         }

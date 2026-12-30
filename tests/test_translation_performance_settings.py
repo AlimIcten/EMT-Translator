@@ -31,9 +31,15 @@ class TranslationPerformanceSettingsTests(unittest.TestCase):
         with self.assertRaises(ConfigValidationError):
             normalize_settings({"translation_batch_chars": 500})
         with self.assertRaises(ConfigValidationError):
+            normalize_settings({"translation_batch_chars": 14500})
+        with self.assertRaises(ConfigValidationError):
             normalize_settings({"translation_chunk_size": 50})
         with self.assertRaises(ConfigValidationError):
             normalize_settings({"speaker_window_size": 10})
+        # Boundary values accepted
+        hi = normalize_settings({"translation_batch_chars": 14000, "translation_chunk_size": 45})
+        self.assertEqual(hi["translation_batch_chars"], 14000)
+        self.assertEqual(hi["translation_chunk_size"], 45)
 
     def test_translator_applies_thinking_config_and_falls_back_on_http_400(self):
         seen_payloads = []
@@ -92,8 +98,8 @@ class TranslationPerformanceSettingsTests(unittest.TestCase):
             snap0 = json.loads(bridge.get_settings_snapshot())
             self.assertTrue(snap0["ok"])
             self.assertEqual(snap0["translation_thinking_level"], "low")
-            self.assertEqual(snap0["translation_batch_chars"], 5000)
-            self.assertEqual(snap0["translation_chunk_size"], 18)
+            self.assertEqual(snap0["translation_batch_chars"], 8500)
+            self.assertEqual(snap0["translation_chunk_size"], 28)
             self.assertEqual(snap0["speaker_window_size"], 80)
 
             self.assertTrue(json.loads(bridge.save_setting("translation_thinking_level", '"minimal"'))["ok"])

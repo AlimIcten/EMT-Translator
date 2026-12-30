@@ -657,7 +657,7 @@ fun SettingsScreen(
                 var batchCharsSlider by remember(st.translationBatchChars) {
                     mutableFloatStateOf(st.translationBatchChars.toFloat())
                 }
-                val batchCharsDisplay = ((batchCharsSlider.roundToInt() + 250) / 500 * 500).coerceIn(1500, 10000)
+                val batchCharsDisplay = ((batchCharsSlider.roundToInt() + 250) / 500 * 500).coerceIn(1500, 14000)
                 Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -676,8 +676,8 @@ fun SettingsScreen(
                         value = batchCharsSlider,
                         onValueChange = { batchCharsSlider = it },
                         onValueChangeFinished = { vm.setTranslationBatchChars(batchCharsDisplay) },
-                        valueRange = 1500f..10000f,
-                        steps = 16,
+                        valueRange = 1500f..14000f,
+                        steps = 24,
                         colors = SliderDefaults.colors(
                             thumbColor = c.accent,
                             activeTrackColor = c.accent,
@@ -689,8 +689,8 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text("1.500 (Güvenli)", color = c.textMuted, fontSize = 10.sp)
-                        Text("5.000 (Dengeli)", color = c.textMuted, fontSize = 10.sp)
-                        Text("10.000 (Az Kota)", color = c.textMuted, fontSize = 10.sp)
+                        Text("8.500 (Dengeli)", color = c.textMuted, fontSize = 10.sp)
+                        Text("14.000 (Az Kota)", color = c.textMuted, fontSize = 10.sp)
                     }
                 }
 
@@ -698,7 +698,7 @@ fun SettingsScreen(
                 var chunkSizeSlider by remember(st.translationChunkSize) {
                     mutableFloatStateOf(st.translationChunkSize.toFloat())
                 }
-                val chunkSizeDisplay = chunkSizeSlider.roundToInt().coerceIn(6, 35)
+                val chunkSizeDisplay = chunkSizeSlider.roundToInt().coerceIn(6, 45)
                 Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -717,8 +717,8 @@ fun SettingsScreen(
                         value = chunkSizeSlider,
                         onValueChange = { chunkSizeSlider = it },
                         onValueChangeFinished = { vm.setTranslationChunkSize(chunkSizeDisplay) },
-                        valueRange = 6f..35f,
-                        steps = 28,
+                        valueRange = 6f..45f,
+                        steps = 38,
                         colors = SliderDefaults.colors(
                             thumbColor = c.accent,
                             activeTrackColor = c.accent,

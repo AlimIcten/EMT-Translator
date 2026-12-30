@@ -35,12 +35,11 @@ from .settings_coordinator import configuration_guard, SettingsTransaction
 from .secret_store import load_android_secret, save_android_secret
 
 DEFAULT_GEMINI_MODELS = [
-    "gemini-4-helium",
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
-    "gemini-3.7-flash",
     "gemini-3.6-flash",
-    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 ]
@@ -466,6 +465,13 @@ class ConfigManager:
 
         # 1. Modeller ve API Anahtarları
         if active_provider == "gemini":
+            from .model_discovery import normalize_gemini_model_name
+
+            def _norm_gemini_list(items):
+                return list(dict.fromkeys(
+                    nm for nm in (normalize_gemini_model_name(m) for m in (items or ())) if nm
+                ))
+
             saved_user_models = _load_saved_user_models(self.internal_dir)
             env_keys = self.environment.get("GEMINI_API_KEYS", "")
             env_models = self.environment.get("GEMINI_API_MODELS", "")
@@ -477,11 +483,11 @@ class ConfigManager:
             )
 
             if saved_user_models:
-                default_models = list(saved_user_models)
+                default_models = _norm_gemini_list(saved_user_models)
             elif env_models:
-                default_models = [m.strip() for m in env_models.split(",") if m.strip()]
+                default_models = _norm_gemini_list(env_models.split(","))
             else:
-                default_models = list(raw_models)
+                default_models = _norm_gemini_list(raw_models)
 
             config.models = list(default_models)
 
@@ -491,7 +497,7 @@ class ConfigManager:
                 for i, key in enumerate(keys):
                     per_key_models = self.environment.get(f"GEMINI_API_MODELS_{i+1}")
                     models = (
-                        [m.strip() for m in per_key_models.split(",") if m.strip()]
+                        _norm_gemini_list(per_key_models.split(","))
                         if (per_key_models and not saved_user_models)
                         else default_models.copy()
                     )
@@ -502,7 +508,7 @@ class ConfigManager:
                 config.api_keys = [
                     APIKeyEntry(
                         key=ak.get("key", ""),
-                        models=(default_models.copy() if saved_user_models else ak.get("models", default_models)),
+                        models=(default_models.copy() if saved_user_models else _norm_gemini_list(ak.get("models", default_models))),
                         daily_limit=ak.get("daily_limit", key_limits.get(str(index + 1), daily_limit)),
                         model_daily_limits={**model_limits, **ak.get("model_daily_limits", {})},
                     )

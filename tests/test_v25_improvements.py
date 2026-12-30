@@ -26,7 +26,7 @@ def _gemini_ok(text: str, tokens: int = 25) -> dict:
 
 class V25ImprovementsTests(unittest.TestCase):
     def test_default_model_order_and_repo_canonical(self):
-        self.assertEqual(DEFAULT_GEMINI_MODELS[0], "gemini-4-helium")
+        self.assertEqual(DEFAULT_GEMINI_MODELS[0], "gemini-helium")
         self.assertEqual(DEFAULT_GEMINI_MODELS[1], "gemini-4-hydrogen")
         self.assertEqual(DEFAULT_GITHUB_REPO, "AlimIcten/EMT-Translator")
 
@@ -77,10 +77,10 @@ class V25ImprovementsTests(unittest.TestCase):
                 )
 
             self.assertEqual(count, 1)
-            self.assertEqual(seen_models, ["gemini-4-helium"])
+            self.assertEqual(seen_models, ["gemini-helium"])
             self.assertEqual(
                 toc.data["syosetu"]["10"]["1"]["title_model"],
-                "gemini-4-helium",
+                "gemini-helium",
             )
             reloaded = cp.load_chapter(10, "1", source="syosetu")
             self.assertEqual(reloaded.translated_chapter_title, "Bölüm 1: Başlangıcın Sesi")
@@ -139,8 +139,8 @@ class V25ImprovementsTests(unittest.TestCase):
                 body = asyncio.run(tr._translate_chunk([(0, "Hello world.")], "wct"))
 
             self.assertEqual(title, "Bölüm 1: Yeniden Doğuş")
-            self.assertEqual(tr.last_title_model, "gemini-4-helium")
-            self.assertEqual(calls[0], "gemini-4-helium")
+            self.assertEqual(tr.last_title_model, "gemini-helium")
+            self.assertEqual(calls[0], "gemini-helium")
             self.assertEqual(calls[1], "gemini-3.5-flash-lite")
             self.assertEqual(body[0][1].model_used, "gemini-3.5-flash-lite")
 
@@ -180,7 +180,7 @@ class V25ImprovementsTests(unittest.TestCase):
 
             settings = json.loads(bridge.get_settings_snapshot())
             self.assertTrue(settings["ok"])
-            self.assertEqual(settings["model_rpms"]["gemini-4-helium"], 5)
+            self.assertEqual(settings["model_rpms"]["gemini-helium"], 5)
             self.assertEqual(settings["model_rpms"]["gemini-3.5-flash-lite"], 15)
 
             reset_res = json.loads(bridge.reset_toc_titles("syosetu", 10, False))
@@ -295,7 +295,7 @@ class V25ImprovementsTests(unittest.TestCase):
                 )
             )
             self.assertTrue(captured_models)
-            self.assertEqual(captured_models[0], "gemini-4-helium")
+            self.assertEqual(captured_models[0], "gemini-helium")
             self.assertTrue(all("lite" not in m.lower() for m in captured_models))
 
             # 3. EMTBridge.audit_user_glossary uses smart model manager
@@ -313,7 +313,7 @@ class V25ImprovementsTests(unittest.TestCase):
                 res = json.loads(bridge.audit_user_glossary())
             self.assertTrue(res["ok"])
             self.assertTrue(seen_audit_models)
-            self.assertEqual(seen_audit_models[0], "gemini-4-helium")
+            self.assertEqual(seen_audit_models[0], "gemini-helium")
 
             # 4. pre_scan_chapter_terms & extract_new_glossary_terms use smart model manager
             term_models = []
@@ -345,7 +345,7 @@ class V25ImprovementsTests(unittest.TestCase):
                 asyncio.run(tr.pre_scan_chapter_terms(sample_en, source_type="wct"))
                 asyncio.run(tr.extract_new_glossary_terms(sample_en, ["x"] * len(sample_en), source_type="wct"))
             self.assertTrue(term_models)
-            self.assertTrue(all(m == "gemini-4-helium" for m in term_models))
+            self.assertTrue(all(m == "gemini-helium" for m in term_models))
 
 
 if __name__ == "__main__":

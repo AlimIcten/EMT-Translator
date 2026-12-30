@@ -145,6 +145,17 @@ class RateLimiter:
                 self._clean_pair_window(pair_key, now).append(now)
             self._last_request_time = now
 
+    def refund_dispatch(self, *, pair_key: Optional[str] = None):
+        """Remove the most recent dispatch timestamp after a 5xx/transport failure."""
+        with self._lock:
+            if self._request_timestamps:
+                self._request_timestamps.pop()
+            if pair_key:
+                win = self._pair_timestamps.get(pair_key)
+                if win:
+                    win.pop()
+            self._last_request_time = self._request_timestamps[-1] if self._request_timestamps else None
+
 
 _rate_limiter: Optional[RateLimiter] = None
 _singleton_lock = Lock()

@@ -730,13 +730,13 @@ class TitleRecoveryAndFallbackRegressionTests(unittest.TestCase):
             bridge.session.save_user_models(["gemini-3.5-flash-lite"])
             budget = APIBudget(root)
             # Smart fallback model used for titles is blocked in budget
-            budget.block(key, "gemini-4-helium", seconds=1800.0, reason="daily_quota")
-            self.assertEqual(budget.availability([(key, "gemini-4-helium", 2000, 2000)])[0][0], False)
+            budget.block(key, "gemini-helium", seconds=1800.0, reason="daily_quota")
+            self.assertEqual(budget.availability([(key, "gemini-helium", 2000, 2000)])[0][0], False)
 
             res = json.loads(bridge.reenable_api_blocks(clear_cooldowns=True))
             self.assertTrue(res["ok"])
             self.assertGreaterEqual(res["reopened"], 1)
-            self.assertEqual(budget.availability([(key, "gemini-4-helium", 2000, 2000)])[0], (True, 0.0))
+            self.assertEqual(budget.availability([(key, "gemini-helium", 2000, 2000)])[0], (True, 0.0))
 
 
 if __name__ == "__main__":

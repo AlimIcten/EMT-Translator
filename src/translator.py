@@ -209,8 +209,8 @@ KESİN SADAKAT KURALLARI:
 
     SEPARATOR_PATTERN = SEPARATOR_PATTERN
     DEFAULT_THINKING_LEVEL = "low"
-    DEFAULT_CHUNK_SIZE = 18
-    DEFAULT_BATCH_CHARS = 5000
+    DEFAULT_CHUNK_SIZE = 28
+    DEFAULT_BATCH_CHARS = 8500
 
     @staticmethod
     def _normalize_thinking_level(level: Optional[str]) -> str:
@@ -248,8 +248,8 @@ KESİN SADAKAT KURALLARI:
         self.rate_limiter = rate_limiter
         self.glossary = glossary
         self.thinking_level = self._normalize_thinking_level(thinking_level)
-        self.default_chunk_size = max(6, min(35, int(default_chunk_size or self.DEFAULT_CHUNK_SIZE)))
-        self.default_batch_chars = max(1500, min(10000, int(default_batch_chars or self.DEFAULT_BATCH_CHARS)))
+        self.default_chunk_size = max(6, min(45, int(default_chunk_size or self.DEFAULT_CHUNK_SIZE)))
+        self.default_batch_chars = max(1500, min(14000, int(default_batch_chars or self.DEFAULT_BATCH_CHARS)))
         is_gemini = (getattr(api_manager, "provider", "gemini") or "gemini") == "gemini"
         self._post_fn = post if post is not None else (lambda *a, **kw: _post_json_sync(*a, **kw))
         client_post = post if (post is not None or not is_gemini) else self._post_fn
